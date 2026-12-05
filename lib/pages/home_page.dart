@@ -19,6 +19,7 @@ import '../services/online_book_downloader.dart';
 import '../services/source_client.dart';
 import '../services/speak_intake.dart';
 import '../services/storage_service.dart';
+import 'book_search_page.dart';
 import 'lan_upload_page.dart';
 import '../tts/tts_manager.dart';
 import '../widgets/adaptive.dart';
@@ -700,6 +701,8 @@ class _HomePageState extends State<HomePage> {
                     _speakClipboard();
                   case 'lan':
                     _openLanUpload();
+                  case 'search':
+                    _openLibrarySearch();
                   case 'sort':
                     setState(() => _sort = _sort.next);
                   case 'refresh':
@@ -732,6 +735,15 @@ class _HomePageState extends State<HomePage> {
                     contentPadding: EdgeInsets.zero,
                     leading: Icon(Icons.wifi_tethering),
                     title: Text('局域网同步'),
+                  ),
+                ),
+                const PopupMenuItem<String>(
+                  value: 'search',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.manage_search),
+                    title: Text('全库检索'),
                   ),
                 ),
                 const PopupMenuDivider(),
@@ -844,6 +856,13 @@ class _HomePageState extends State<HomePage> {
   /// ⚠️ 这里**必须用 `_kBrowser`，不能写死 1**：加「发现」页之后 1 已经
   /// 变成发现页了。写死 1 的后果是「从设置里打开网址 → 先闪一下发现页 →
   /// 浏览器页根本没建出来 → 网址打不开」。
+  /// 全库检索（v1.26.0）：跨书查一个词在哪几本里出现过
+  void _openLibrarySearch() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const BookSearchPage()),
+    );
+  }
+
   void _openInBrowser(String url) {
     _selectTab(_kBrowser);
     WidgetsBinding.instance.addPostFrameCallback((_) {

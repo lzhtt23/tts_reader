@@ -29,6 +29,7 @@ import '../services/storage_service.dart';
 import '../features/pdf_reading/pdf_read_session.dart';
 import '../tts/tts_manager.dart';
 import 'annotation_list_page.dart';
+import 'book_search_page.dart';
 import '../widgets/adaptive.dart';
 import '../widgets/speech_diag_overlay.dart';
 import 'export_audio_page.dart';
@@ -1394,6 +1395,19 @@ class _ReaderPageState extends State<ReaderPage> {
     return null;
   }
 
+  void _openSearch() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => BookSearchPage(
+          document: widget.document,
+          onOpenAt: (Document d, int c, int p, int sn) {
+            if (d.id == widget.document.id) _jumpToSpot(c, p);
+          },
+        ),
+      ),
+    );
+  }
+
   void _openAnnotations() {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -1405,26 +1419,30 @@ class _ReaderPageState extends State<ReaderPage> {
     );
   }
 
-  /// 从批注列表跳回原文：把视图移到那一段
+  /// 把视图移到某一段（**不朗读**）
   ///
-  /// 注意**不要**用 `_tts.speakFrom` —— 那会立刻开始朗读。用户从批注列表点过来
-  /// 只是想再看一眼那段话，突然出声是打扰。这里只移动游标与视图。
-  Future<bool> _jumpToAnnotation(Annotation a) async {
+  /// 注意不要用 `_tts.speakFrom` —— 那会立刻开始朗读。从批注列表或检索结果
+  /// 点过来，用户只是想再看一眼那段话，突然出声是打扰。
+  ///
+  /// 与「打开文档」同一条路径：给 `_buildLayout` 一个起点，它会算出该在第几页
+  /// 并重建分页控制器；不碰 `_tts`，所以不会出声。
+  bool _jumpToSpot(int chapter, int paragraph) {
     final doc = _doc;
     if (doc == null || doc.isEmpty) return false;
-    if (a.chapter < 0 || a.chapter >= doc.chapters.length) return false;
-    final chapter = doc.chapters[a.chapter];
-    if (a.paragraph < 0 || a.paragraph >= chapter.paragraphs.length) {
-      return false;
-    }
-    // 与「打开文档」同一条路径：给 `_buildLayout` 一个起点，它会算出该在第几页
-    // 并重建分页控制器。不碰 `_tts`，所以不会突然出声。
-    _buildLayout(doc, (a.chapter, a.paragraph, 0));
+    if (chapter < 0 || chapter >= doc.chapters.length) return false;
+    final ch = doc.chapters[chapter];
+    if (paragraph < 0 || paragraph >= ch.paragraphs.length) return false;
+    _buildLayout(doc, (chapter, paragraph, 0));
+    if (!mounted) return true;
     setState(() {
-      _lastSpot = (a.chapter, a.paragraph, 0);
+      _lastSpot = (chapter, paragraph, 0);
     });
     return true;
   }
+
+  /// 从批注列表跳回原文
+  Future<bool> _jumpToAnnotation(Annotation a) async =>
+      _jumpToSpot(a.chapter, a.paragraph);
 
   // ---------------- 批注（v1.25.0） ----------------
 
@@ -1467,6 +1485,23 @@ class _ReaderPageState extends State<ReaderPage> {
     );
     if (action == null || !mounted) return;
 
+    if (action.search) {
+      // 「全书搜这个词」：这是答疑三层里的底座——只定位、不解释
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => BookSearchPage(
+            document: widget.document,
+            initialTerm: quote,
+            onOpenAt: (Document d, int c, int p, int sn) {
+              // 只在搜的是本书时会走到这里；跨书由检索页自己开新阅读页
+              if (d.id == widget.document.id) _jumpToSpot(c, p);
+            },
+          ),
+        ),
+      );
+      return;
+    }
     if (action.delete) {
       if (existing != null) {
         await StorageService.instance.removeAnnotation(existing.id);
@@ -1800,6 +1835,11 @@ class _ReaderPageState extends State<ReaderPage> {
                   label: Text('${_bookmarks.length}'),
                   child: const Icon(Icons.bookmarks_outlined),
                 ),
+              ),
+              IconButton(
+                tooltip: '本书检索',
+                onPressed: _doc == null ? null : _openSearch,
+                icon: const Icon(Icons.search),
               ),
               IconButton(
                 tooltip: '批注',
@@ -6249,10 +6289,17 @@ RenderParagraph? _findRenderParagraph(RenderObject root) {
 
 /// 长按面板选的动作
 class _AnnotationAction {
-  const _AnnotationAction({required this.kind, this.delete = false});
+  const _AnnotationAction({
+    required this.kind,
+    this.delete = false,
+    this.search = false,
+  });
 
   final AnnotationKind kind;
   final bool delete;
+
+  /// 不写批注，改成"在全书里搜这个词"
+  final bool search;
 }
 
 /// 长按正文后的底部面板：引用预览 + 四种动作
@@ -6319,6 +6366,16 @@ class _AnnotationSheet extends StatelessWidget {
                   label: '疑问',
                   color: scheme.error,
                   action: const _AnnotationAction(kind: AnnotationKind.question),
+                ),
+                ActionChip(
+                  avatar: Icon(Icons.search, size: 18, color: scheme.primary),
+                  label: const Text('全书搜'),
+                  onPressed: () => Navigator.of(context).pop(
+                    const _AnnotationAction(
+                      kind: AnnotationKind.highlight,
+                      search: true,
+                    ),
+                  ),
                 ),
                 if (existed != null)
                   ActionChip(
