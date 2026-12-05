@@ -262,7 +262,7 @@ class TtsManager extends ChangeNotifier implements AudioSessionSource {
         return;
       }
       final double sec = DateTime.now().difference(started).inMilliseconds / 1000.0;
-      final double cps = (_charsPerSecond * _rate).clamp(0.5, 30.0);
+      final double cps = (_charsPerSecond * _rate).clamp(1.5, 12.0);
       final int at = (sec * cps).floor();
       if (at >= _wordTimerLength) return; // 念完了，等下一句/完成回调
       final int end = (at + _fallbackStep).clamp(at + 1, _wordTimerLength);
@@ -283,9 +283,15 @@ class TtsManager extends ChangeNotifier implements AudioSessionSource {
     final double sec = DateTime.now().difference(started).inMilliseconds / 1000.0;
     if (sec < 0.4) return; // 太短（被打断/假完成）不参与校准
     final double measured = text.length / sec / (_rate <= 0 ? 1.0 : _rate);
-    if (measured < 0.5 || measured > 30) return;
-    // 平滑：一次校准不翻天，几秒内收敛
-    _charsPerSecond = (_charsPerSecond * 0.7 + measured * 0.3).clamp(0.5, 30.0);
+    // 中文 TTS 的合理区间：太快说明"这句其实没真读完"（静音、被打断、
+    // 引擎瞬间 onComplete），那种数据不能拿去校准，否则高亮会越跑越快。
+    if (measured < 1.5 || measured > 12) return;
+    final double before = _charsPerSecond;
+    _charsPerSecond = (_charsPerSecond * 0.7 + measured * 0.3).clamp(1.5, 12.0);
+    // 校准是"看不见的推理"，出问题时必须能从日志反推
+    CrashLog.mark('朗读[语速校准] 句长=${text.length} 用时=${sec.toStringAsFixed(2)}s '
+        '实测=${measured.toStringAsFixed(1)} 字/秒 '
+        '${before.toStringAsFixed(1)}→${_charsPerSecond.toStringAsFixed(1)}');
   }
 
   void _stopFallbackWordTimer() {
