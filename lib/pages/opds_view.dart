@@ -346,7 +346,24 @@ class _OpdsViewState extends State<OpdsView> {
             ),
           if (_summary != null) ...<Widget>[
             const SizedBox(height: 8),
-            Text(_summary!.text, style: theme.textTheme.titleSmall),
+            Row(
+              children: <Widget>[
+                Icon(
+                  _summary!.failed == 0 ? Icons.check_circle : Icons.info,
+                  size: 18,
+                  color: _summary!.failed == 0 ? scheme.primary : scheme.error,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    _summary!.failed == 0
+                        ? '${_summary!.text}，已进文档库'
+                        : _summary!.text,
+                    style: theme.textTheme.titleSmall,
+                  ),
+                ),
+              ],
+            ),
             for (final String err in _summary!.errors)
               Text(err,
                   style: theme.textTheme.bodySmall?.copyWith(color: scheme.error)),

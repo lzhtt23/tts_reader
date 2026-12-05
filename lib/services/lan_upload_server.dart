@@ -95,7 +95,7 @@ class LanUploadServer {
   static String _newPairCode() {
     // 用 Random.secure 避免可预测（虽然是局域网短码，但没必要留个明显的弱随机）
     final Random r = Random.secure();
-    return List<String>.generate(4, (_) => r.nextInt(10).toString()).join();
+    return List<String>.generate(6, (_) => r.nextInt(10).toString()).join();
   }
 
   /// 错码冷却：同一 IP 连续 [maxBadPairAttempts] 次后冷却 [pairCooldown]

@@ -849,7 +849,10 @@ class StorageService {
         path: document.path,
         type: document.type,
         importedAt: old.importedAt,
-        progress: document.progress,
+        // ⚠️ 新记录没有进度（=0）时**沿用旧的**。
+        // 从别的设备拉一本同名同路径的书、或用户重新导入同一个文件时，
+        // 新 Document 的 progress 是 0 —— 直接写进去就把"读到 17/319 页"清成 0 了。
+        progress: document.progress > 0 ? document.progress : old.progress,
         // 封面 / 文本层 / 最后阅读时间：**新的为空时沿用旧的**，别丢
         coverPath: (document.coverPath ?? '').isEmpty
             ? old.coverPath

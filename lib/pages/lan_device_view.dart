@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/remote_book.dart';
+import '../services/crash_log.dart';
 import '../services/lan_discovery.dart';
 import '../services/lan_sync_client.dart';
 import '../services/lan_upload_server.dart';
@@ -345,6 +346,7 @@ class _RemoteLibraryPageState extends State<RemoteLibraryPage> {
       _summary = null;
     });
     final SyncSummary summary = await queue.run(picked);
+    CrashLog.mark('同步[下载] 结束 ${summary.text} mounted=$mounted');
     if (!mounted) return;
     setState(() {
       _running = false;
@@ -476,6 +478,28 @@ class _RemoteLibraryPageState extends State<RemoteLibraryPage> {
               ),
             if (_summary != null) ...<Widget>[
               const SizedBox(height: 12),
+              // ⚠️ 这里原来只渲染了 errors —— 成功的时候整块是空的，
+              // 用户点完下载看不到任何反馈（真机自测发现的）。
+              Row(
+                children: <Widget>[
+                  Icon(
+                    _summary!.failed == 0 ? Icons.check_circle : Icons.info,
+                    size: 18,
+                    color: _summary!.failed == 0
+                        ? scheme.primary
+                        : scheme.error,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      _summary!.failed == 0
+                          ? '${_summary!.text}，已进文档库'
+                          : _summary!.text,
+                      style: theme.textTheme.titleSmall,
+                    ),
+                  ),
+                ],
+              ),
               for (final String err in _summary!.errors)
                 Text(err,
                     style:
