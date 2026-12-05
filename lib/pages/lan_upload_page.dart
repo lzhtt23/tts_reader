@@ -5,15 +5,22 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../models/document.dart';
+import '../models/remote_book.dart';
 import '../services/crash_log.dart';
+import '../services/lan_discovery.dart';
 import '../services/lan_upload_server.dart';
 import '../services/library_import.dart';
+import '../services/storage_service.dart';
+import 'lan_device_view.dart';
 
-/// 局域网传书（v1.22.70）
+/// 局域网同步（v1.23.0 由「局域网传书」升级）
 ///
-/// 电脑浏览器打开页面 → 拖文件 → 自动进文档库。见 [LanUploadServer] 的说明。
+/// 两个页签共用**同一个** HTTP 服务实例：
+/// - **收书**：电脑浏览器打开页面 → 拖文件 → 进文档库（v1.22.70 的行为，没变）
+/// - **附近设备**：扫到别的桃花源阅读器 → 输配对码 → 浏览它的书库 → 下载
 ///
-/// 界面只做三件事：显示地址（可复制）、列出收到的文件与结果、随时停止服务。
+/// 为什么共用一个服务：端口只开一次，配对码只有一份，用户不用理解
+/// "哪条链路是哪个服务"；而且被扫到时回的就是这个端口。
 class LanUploadPage extends StatefulWidget {
   const LanUploadPage({super.key});
 
@@ -30,8 +37,17 @@ class _Received {
   bool ok = false;
 }
 
-class _LanUploadPageState extends State<LanUploadPage> {
+class _LanUploadPageState extends State<LanUploadPage>
+    with SingleTickerProviderStateMixin {
   final LanUploadServer _server = LanUploadServer();
+  late final TabController _tabs = TabController(length: 2, vsync: this);
+  final LanDiscovery _discovery = LanDiscovery();
+
+  /// 本机书库的内存快照
+  ///
+  /// 服务端处理 `/api/library` 时要**同步**返回，而 `StorageService.loadDocuments()`
+  /// 是异步读盘的，所以在这里缓存一份；入库后刷新。
+  List<Document> _books = const <Document>[];
   final List<_Received> _items = <_Received>[];
   String _url = '';
   String? _error;
@@ -41,6 +57,9 @@ class _LanUploadPageState extends State<LanUploadPage> {
   @override
   void initState() {
     super.initState();
+    // 把书库挂给服务端：别的设备来拉书时读这里（服务端不依赖 StorageService）
+    _server.libraryProvider = _localBooks;
+    _server.bookPathOf = _localBookPath;
     _server
       ..onFile = _onFile
       ..onError = (String message) {
@@ -51,8 +70,41 @@ class _LanUploadPageState extends State<LanUploadPage> {
     unawaited(_start());
   }
 
+  /// 本机书库 → 给对端看的书目（只给能读的格式）
+  List<RemoteBook> _localBooks() {
+    return <RemoteBook>[
+      for (final Document d in _books)
+        if (RemoteBook.supportedTypes.contains(d.type.ext))
+          RemoteBook(
+            id: d.id,
+            title: d.title,
+            type: d.type.ext,
+            size: _sizeOf(d.path),
+            progress: d.progress,
+          ),
+    ];
+  }
+
+  String? _localBookPath(String id) {
+    for (final Document d in _books) {
+      if (d.id == id) return d.path;
+    }
+    return null;
+  }
+
+  static int _sizeOf(String path) {
+    try {
+      final File f = File(path);
+      return f.existsSync() ? f.lengthSync() : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
   @override
   void dispose() {
+    _tabs.dispose();
+    unawaited(_discovery.stop());
     unawaited(_server.stop());
     super.dispose();
   }
@@ -63,6 +115,7 @@ class _LanUploadPageState extends State<LanUploadPage> {
       _error = null;
     });
     try {
+      _books = await StorageService.instance.loadDocuments();
       await _server.start();
       final String url = await _server.url();
       if (!mounted) return;
@@ -71,7 +124,9 @@ class _LanUploadPageState extends State<LanUploadPage> {
         _starting = false;
         _error = url.isEmpty ? '没取到局域网 IP，请确认手机连着 WiFi' : null;
       });
-      CrashLog.mark('局域网传书[启动] port=${_server.port} url=$url');
+      CrashLog.mark('局域网同步[启动] port=${_server.port} url=$url');
+      // 让别的设备能扫到我们（扫不到也不影响，界面有手动输入兜底）
+      await _discovery.advertise(serverPort: _server.port);
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -88,6 +143,8 @@ class _LanUploadPageState extends State<LanUploadPage> {
     try {
       final Document doc = await LibraryImport.importPath(file.path, name: name);
       _imported++;
+      // 刷新快照：别的设备来拉书时能立刻看到刚收到的这本
+      _books = await StorageService.instance.loadDocuments();
       CrashLog.mark('局域网传书[入库] ${doc.id}/${doc.title}');
       if (!mounted) return;
       setState(() {
@@ -121,36 +178,61 @@ class _LanUploadPageState extends State<LanUploadPage> {
       },
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('局域网传书'),
+          title: const Text('局域网同步'),
           leading: IconButton(
             icon: const Icon(Icons.close),
             tooltip: '停止并返回',
             onPressed: () => unawaited(_stopAndClose()),
           ),
-        ),
-        body: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-          children: <Widget>[
-            if (_starting)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 24),
-                child: Center(child: CircularProgressIndicator()),
-              )
-            else if (_url.isNotEmpty)
-              _addressCard(scheme)
-            else
-              _errorCard(),
-            const SizedBox(height: 12),
-            _howtoCard(scheme),
-            if (_items.isNotEmpty) ...<Widget>[
-              const SizedBox(height: 16),
-              Text('收到的文件', style: Theme.of(context).textTheme.titleSmall),
-              const SizedBox(height: 8),
-              for (final _Received r in _items) _itemTile(r, scheme),
+          bottom: TabBar(
+            controller: _tabs,
+            tabs: const <Widget>[
+              Tab(text: '收书'),
+              Tab(text: '附近设备'),
             ],
+          ),
+        ),
+        body: TabBarView(
+          controller: _tabs,
+          children: <Widget>[
+            _receiveTab(scheme),
+            LanDeviceView(
+              server: _server,
+              onDownloaded: (int n) async {
+                _imported += n;
+                _books = await StorageService.instance.loadDocuments();
+                if (mounted) setState(() {});
+              },
+            ),
           ],
         ),
       ),
+    );
+  }
+
+  /// 「收书」页签：电脑浏览器上传（v1.22.70 的行为，一处没改）
+  Widget _receiveTab(ColorScheme scheme) {
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+      children: <Widget>[
+        if (_starting)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 24),
+            child: Center(child: CircularProgressIndicator()),
+          )
+        else if (_url.isNotEmpty)
+          _addressCard(scheme)
+        else
+          _errorCard(),
+        const SizedBox(height: 12),
+        _howtoCard(scheme),
+        if (_items.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 16),
+          Text('收到的文件', style: Theme.of(context).textTheme.titleSmall),
+          const SizedBox(height: 8),
+          for (final _Received r in _items) _itemTile(r, scheme),
+        ],
+      ],
     );
   }
 

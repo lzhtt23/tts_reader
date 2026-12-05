@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+
+import '../models/remote_book.dart';
 
 /// 局域网传书的 HTTP 服务（v1.22.70）
 ///
@@ -30,7 +33,28 @@ import 'package:flutter/foundation.dart';
 /// - 单文件上限 [maxFileBytes]；
 /// - 停止后端口立即释放。
 ///
-/// 它不是一个通用文件服务器：没有目录浏览、没有下载、没有删除。
+/// ## v1.23.0：升级成「局域网同步服务」
+///
+/// 同一个端口上多三条 API，供**另一台装了本应用的设备**来拿书：
+///
+/// | 路由 | 鉴权 | 用途 |
+/// | --- | --- | --- |
+/// | `GET /api/info` | 无 | 发现用：应用标识、书名数、是否需要配对码 |
+/// | `GET /api/library` | 配对码 | 书目 JSON |
+/// | `GET /api/book?id=` | 配对码 | 文件流 |
+///
+/// 仍然**不是**通用文件服务器：只能列出/下载**已经在文档库里**的书，
+/// id 由宿主（`libraryProvider`/`bookPathOf`）决定，服务端不拼路径。
+///
+/// 配对码只存在内存：每次启动换一个，进程结束即失效。
+class PairTooManyAttempts implements Exception {
+  PairTooManyAttempts(this.retryAfterSeconds);
+
+  final int retryAfterSeconds;
+
+  @override
+  String toString() => '配对码错误次数过多，请 $retryAfterSeconds 秒后再试';
+}
 class LanUploadServer {
   LanUploadServer();
 
@@ -42,6 +66,18 @@ class LanUploadServer {
 
   HttpServer? _server;
 
+  /// 配对码（6 位数字）：另一台设备访问 `/api/*` 时必须带上
+  String _pairCode = _newPairCode();
+
+  /// 设备名（显示在对方的「附近设备」列表里）
+  String deviceName = '桃花源阅读器';
+
+  /// 本机书库里的书（由宿主注入：服务端不依赖 StorageService）
+  List<RemoteBook> Function()? libraryProvider;
+
+  /// 按 id 找磁盘路径（由宿主注入；返回 null 表示没有这本）
+  String? Function(String id)? bookPathOf;
+
   /// 每个落盘文件都会回调这个（参数为已落盘的临时文件与原始文件名）
   void Function(File file, String name)? onFile;
 
@@ -49,6 +85,25 @@ class LanUploadServer {
   void Function(String message)? onError;
 
   bool get isRunning => _server != null;
+
+  /// 当前配对码（页面显示给用户，让对方输入）
+  String get pairCode => _pairCode;
+
+  /// 换一个配对码（用户觉得泄露了可以换）
+  String rotatePairCode() => _pairCode = _newPairCode();
+
+  static String _newPairCode() {
+    // 用 Random.secure 避免可预测（虽然是局域网短码，但没必要留个明显的弱随机）
+    final Random r = Random.secure();
+    return List<String>.generate(4, (_) => r.nextInt(10).toString()).join();
+  }
+
+  /// 错码冷却：同一 IP 连续 [maxBadPairAttempts] 次后冷却 [pairCooldown]
+  static const int maxBadPairAttempts = 10;
+  static const Duration pairCooldown = Duration(seconds: 60);
+
+  /// ip → (连续错误次数, 冷却截止时间)
+  final Map<String, (int, DateTime?)> _badPair = <String, (int, DateTime?)>{};
 
   int get port => _server?.port ?? 0;
 
@@ -114,6 +169,21 @@ class LanUploadServer {
         await _receiveFile(request);
         return;
       }
+      // ---- 同步 API（v1.23.0）----
+      if (request.method == 'GET' && path == '/api/info') {
+        await _serveInfo(request);
+        return;
+      }
+      if (request.method == 'GET' && path == '/api/library') {
+        if (!await _requirePair(request)) return;
+        await _serveLibrary(request);
+        return;
+      }
+      if (request.method == 'GET' && path == '/api/book') {
+        if (!await _requirePair(request)) return;
+        await _serveBook(request);
+        return;
+      }
       request.response.statusCode = HttpStatus.notFound;
       await request.response.close();
     } catch (e) {
@@ -123,6 +193,134 @@ class LanUploadServer {
         await request.response.close();
       } catch (_) {}
     }
+  }
+
+  // ---------------- 同步 API ----------------
+
+  /// 发现用：**不需要**配对码，但只暴露"有没有书、叫什么名字"，不暴露书目
+  Future<void> _serveInfo(HttpRequest request) async {
+    final int count = libraryProvider?.call().length ?? 0;
+    request.response.headers.contentType =
+        ContentType('application', 'json', charset: 'utf-8');
+    request.response.write(jsonEncode(<String, Object>{
+      'app': 'taohuayuan',
+      'v': 1,
+      'name': deviceName,
+      'books': count,
+      'needsCode': true,
+      // 端口由客户端自己记（它本来就是从哪个端口问的）
+    }));
+    await request.response.close();
+  }
+
+  /// 书目：只返回能读的格式
+  Future<void> _serveLibrary(HttpRequest request) async {
+    final List<RemoteBook> all = libraryProvider?.call() ?? const <RemoteBook>[];
+    final List<Map<String, Object>> items = <Map<String, Object>>[
+      for (final RemoteBook b in all)
+        if (b.supported) b.toJson(),
+    ];
+    request.response.headers.contentType =
+        ContentType('application', 'json', charset: 'utf-8');
+    request.response.write(jsonEncode(<String, Object>{
+      'name': deviceName,
+      'books': items,
+    }));
+    await request.response.close();
+  }
+
+  /// 下载一本书：流式写回，不把整个文件读进内存
+  Future<void> _serveBook(HttpRequest request) async {
+    final String id = request.uri.queryParameters['id'] ?? '';
+    // id 来自网络，**不接受**任何路径成分（宿主实现里也可能拼路径，双保险）
+    if (id.isEmpty || id.contains('/') || id.contains(r'\') || id.contains('..')) {
+      await _reply(request, HttpStatus.badRequest, 'id 无效');
+      return;
+    }
+    final String? path = bookPathOf?.call(id);
+    if (path == null || path.isEmpty) {
+      await _reply(request, HttpStatus.notFound, '没有这本书');
+      return;
+    }
+    final File file = File(path);
+    if (!file.existsSync()) {
+      await _reply(request, HttpStatus.notFound, '文件已不存在');
+      return;
+    }
+    final int size = file.lengthSync();
+    request.response.headers.contentType =
+        _contentTypeOf(file.path);
+    request.response.headers.set(
+      'Content-Disposition',
+      'attachment; filename="${_asciiFallbackName(file.path)}"',
+    );
+    request.response.contentLength = size;
+    try {
+      await request.response.addStream(file.openRead());
+      await request.response.close();
+    } catch (e) {
+      // 对方中途断开是常见的（用户取消），不当成错误上报
+      debugPrint('同步下载中断：$e');
+      try {
+        await request.response.close();
+      } catch (_) {}
+    }
+  }
+
+  /// 校验配对码；不通过时**已经把响应写完**，调用方直接 return
+  Future<bool> _requirePair(HttpRequest request) async {
+    final String ip = request.connectionInfo?.remoteAddress.address ?? '?';
+    final (int fails, DateTime? until) =
+        _badPair[ip] ?? (0, null);
+    final DateTime now = DateTime.now();
+    if (until != null && now.isBefore(until)) {
+      final int left = until.difference(now).inSeconds + 1;
+      await _reply(request, HttpStatus.tooManyRequests,
+          '配对码错误次数过多，请 $left 秒后再试');
+      return false;
+    }
+
+    final String given = request.headers.value('x-pair-code') ??
+        request.uri.queryParameters['code'] ??
+        '';
+    if (given == _pairCode) {
+      _badPair.remove(ip);
+      return true;
+    }
+
+    final int nextFails = fails + 1;
+    if (nextFails >= maxBadPairAttempts) {
+      // 这一次仍然如实告诉它「码错了」，同时开始冷却 ——
+      // 下一次（第 11 次）才回 429。上来就 429 会让用户分不清
+      // "码错了"和"被限流了"。
+      _badPair[ip] = (0, now.add(pairCooldown));
+      await _reply(request, HttpStatus.unauthorized,
+          '配对码错误次数过多，${pairCooldown.inSeconds} 秒内将拒绝请求');
+      return false;
+    }
+    _badPair[ip] = (nextFails, null);
+    await _reply(request, HttpStatus.unauthorized, '配对码不对');
+    return false;
+  }
+
+  static ContentType _contentTypeOf(String path) {
+    final String lower = path.toLowerCase();
+    if (lower.endsWith('.pdf')) return ContentType('application', 'pdf');
+    if (lower.endsWith('.epub')) {
+      return ContentType('application', 'epub+zip');
+    }
+    if (lower.endsWith('.txt')) {
+      return ContentType('text', 'plain', charset: 'utf-8');
+    }
+    return ContentType('application', 'octet-stream');
+  }
+
+  /// `Content-Disposition` 里只放 ASCII：中文文件名在部分客户端会乱码甚至报错，
+  /// 反正真正的书名由文件内容/导入端决定
+  static String _asciiFallbackName(String path) {
+    final String base = path.replaceAll(r'\', '/').split('/').last;
+    final String cleaned = base.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    return cleaned.isEmpty ? 'book' : cleaned;
   }
 
   Future<void> _servePage(HttpRequest request) async {

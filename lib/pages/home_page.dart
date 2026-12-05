@@ -332,7 +332,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   /// 导入本地 PDF / EPUB / TXT：只登记元数据，正文在打开时后台解析
-  /// 局域网传书：手机起 HTTP 服务，电脑浏览器拖文件进来（v1.22.70）
+  /// 局域网同步（v1.23.0）：电脑浏览器传书 + 与别的设备互传，见 [LanUploadPage]
   Future<void> _openLanUpload() async {
     final int? imported = await Navigator.of(context).push<int>(
       MaterialPageRoute<int>(builder: (_) => const LanUploadPage()),
@@ -343,7 +343,7 @@ class _HomePageState extends State<HomePage> {
     await _load();
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已从电脑接收 $imported 本书')),
+      SnackBar(content: Text('已同步 $imported 本书')),
     );
   }
 
@@ -731,7 +731,7 @@ class _HomePageState extends State<HomePage> {
                     dense: true,
                     contentPadding: EdgeInsets.zero,
                     leading: Icon(Icons.wifi_tethering),
-                    title: Text('局域网传书'),
+                    title: Text('局域网同步'),
                   ),
                 ),
                 const PopupMenuDivider(),
