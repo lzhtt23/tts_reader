@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
 
+import 'dart:io';
+
+import '../models/document.dart';
 import '../models/remote_book.dart';
 import '../services/opds_client.dart';
 import '../services/storage_service.dart';
 import '../services/sync_download_queue.dart';
+import 'preview_book_page.dart';
 
 /// 「BookOrbit（OPDS）」页签（v1.23.1）
 ///
@@ -43,6 +47,14 @@ class _OpdsViewState extends State<OpdsView> {
   bool _running = false;
   SyncDownloadQueue? _queue;
   SyncSummary? _summary;
+
+  /// 正在预览的书（null = 没有预览任务）
+  ///
+  /// 预览和「勾选下载」是两条独立路径：预览不选中、不入库、退出即删。
+  OpdsEntry? _previewing;
+  int _previewGot = 0;
+  int _previewTotal = -1;
+  bool _previewCancelRequested = false;
 
   @override
   void initState() {
@@ -214,6 +226,69 @@ class _OpdsViewState extends State<OpdsView> {
     }
   }
 
+  /// 预览一本书：下到临时目录 → 进「预览阅读页」（退出即删，不落库）
+  ///
+  /// 为什么整本下载：OPDS 只有整本链接（EPUB/PDF 是单文件），
+  /// 没有"按章流式读取"这回事。所以预览 = 取下来读一遍再丢掉。
+  Future<void> _previewEntry(OpdsEntry entry) async {
+    final OpdsClient? client = _client;
+    final String? url = entry.downloadUrl;
+    if (client == null || url == null || _previewing != null) return;
+
+    final String ext = entry.format.toLowerCase();
+    final Directory dir = Directory(
+      '${Directory.systemTemp.path}${Platform.pathSeparator}bookorbit_preview',
+    );
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    final String target =
+        '${dir.path}${Platform.pathSeparator}${DateTime.now().microsecondsSinceEpoch}.$ext';
+
+    setState(() {
+      _previewing = entry;
+      _previewGot = 0;
+      _previewTotal = -1;
+      _previewCancelRequested = false;
+    });
+
+    try {
+      await client.download(
+        url: url,
+        targetPath: target,
+        onProgress: (int got, int total) {
+          if (!mounted) return;
+          setState(() {
+            _previewGot = got;
+            _previewTotal = total;
+          });
+        },
+        isCancelled: () => _previewCancelRequested,
+      );
+      if (!mounted) return;
+      setState(() => _previewing = null);
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => PreviewBookPage(
+            tempPath: target,
+            title: entry.title,
+            type: DocumentType.fromExtension(target),
+          ),
+        ),
+      );
+    } on OpdsException catch (e) {
+      if (!mounted) return;
+      setState(() => _previewing = null);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(_previewCancelRequested ? '已取消预览' : e.message)),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _previewing = null);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('预览失败：$e')),
+      );
+    }
+  }
+
   Future<void> _downloadSelected() async {
     final OpdsClient? client = _client;
     final OpdsFeed? feed = _feed;
@@ -337,10 +412,13 @@ class _OpdsViewState extends State<OpdsView> {
           if (feed.nextUrl != null)
             TextButton(onPressed: _loadMore, child: const Text('加载更多')),
           const SizedBox(height: 12),
+          if (_previewing != null) _previewCard(theme, scheme),
           if (_running && _queue != null) _progressCard(theme, scheme, _queue!),
           if (!_running && _selected.isNotEmpty)
             FilledButton.icon(
-              onPressed: _downloadSelected,
+              // 预览进行中就别再起一批下载（两条链路共用一个 client，
+              // 同时跑会让进度互相打架，也不好解释给用户）
+              onPressed: _previewing != null ? null : _downloadSelected,
               icon: const Icon(Icons.download),
               label: Text('下载选中的 ${_selected.length} 本'),
             ),
@@ -388,7 +466,7 @@ class _OpdsViewState extends State<OpdsView> {
       dense: true,
       contentPadding: EdgeInsets.zero,
       value: _selected.contains(key),
-      onChanged: e.supported && !_running && key.isNotEmpty
+      onChanged: e.supported && !_running && _previewing == null && key.isNotEmpty
           ? (bool? on) => setState(() {
                 if (on == true) {
                   _selected.add(key);
@@ -401,6 +479,16 @@ class _OpdsViewState extends State<OpdsView> {
       subtitle: Text(
         e.supported ? e.subtitle : '${e.subtitle}（本应用不支持）',
       ),
+      // 「预览」与「勾选下载」是两件事：预览不入库、退出即删
+      secondary: e.supported
+          ? IconButton(
+              tooltip: '预览（不进文档库）',
+              onPressed: _previewing == null && !_running
+                  ? () => _previewEntry(e)
+                  : null,
+              icon: const Icon(Icons.visibility_outlined),
+            )
+          : null,
     );
   }
 
@@ -478,6 +566,51 @@ class _OpdsViewState extends State<OpdsView> {
               style: theme.textTheme.bodySmall
                   ?.copyWith(color: scheme.onSurfaceVariant),
             ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 预览的下载进度（大文件要能看见在动，也要能取消）
+  Widget _previewCard(ThemeData theme, ColorScheme scheme) {
+    final double? value =
+        _previewTotal > 0 ? (_previewGot / _previewTotal).clamp(0.0, 1.0) : null;
+    final String sizeText = _previewTotal > 0
+        ? '${(_previewGot / (1024 * 1024)).toStringAsFixed(1)} / '
+            '${(_previewTotal / (1024 * 1024)).toStringAsFixed(1)} MB'
+        : '${(_previewGot / (1024 * 1024)).toStringAsFixed(1)} MB';
+    return Card.outlined(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                const Icon(Icons.visibility_outlined, size: 16),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    '正在准备预览：${_previewing!.title}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelLarge,
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => setState(() => _previewCancelRequested = true),
+                  child: const Text('取消'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            LinearProgressIndicator(value: value, minHeight: 4),
+            const SizedBox(height: 4),
+            Text(sizeText,
+                style: theme.textTheme.bodySmall
+                    ?.copyWith(color: scheme.onSurfaceVariant)),
           ],
         ),
       ),

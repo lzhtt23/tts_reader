@@ -608,6 +608,7 @@ class StorageService {
   bool isTextMode(String documentId) => _textModeDocs.contains(documentId);
 
   Future<void> setTextMode(String documentId, bool value) async {
+    if (isPreviewId(documentId)) return;
     if (value) {
       _textModeDocs.add(documentId);
     } else {
@@ -660,6 +661,7 @@ class StorageService {
     required double right,
     required double bottom,
   }) async {
+    if (isPreviewId(documentId)) return;
     _pdfCrops[documentId] = <String, double>{
       'left': left.clamp(0.0, 0.45),
       'top': top.clamp(0.0, 0.45),
@@ -742,6 +744,7 @@ class StorageService {
     required int sentenceIndex,
     int? pageCount,
   }) async {
+    if (isPreviewId(documentId)) return;
     final Map<String, int> entry = <String, int>{
       'page': pageIndex,
       'sentence': sentenceIndex,
@@ -800,7 +803,21 @@ class StorageService {
   /// —— 去重不能让已有封面丢掉（下载导入那条路不带封面）。
   ///
   /// ⚠️ 本实现是 v1.21.42 丢失版本的**重写**，不是"恢复"。
+  /// 预览文档的 id 前缀（BookOrbit 试读，v1.24.0）
+  ///
+  /// 试读的书**不在文档库里**：临时下载、读完即删。但阅读页会照常触发
+  /// 进度写回、文本模式、PDF 位置、裁剪、书签这些持久化动作 ——
+  /// 只要漏拦一处，库里就会多出一条「预览-xxx」的脏数据（下次打开还找不到文件）。
+  ///
+  /// 所以在**数据层入口**统一拦：所有写方法开头先看这个前缀。
+  /// 在页面里逐个 return 不行：写盘点分散在 5 处以上，新增一个就漏一个。
+  static const String previewIdPrefix = 'preview:';
+
+  static bool isPreviewId(String id) => id.startsWith(previewIdPrefix);
+
   Future<List<Document>> upsertDocument(Document document) async {
+    // 预览文档不落库（见 [isPreviewId]）
+    if (isPreviewId(document.id)) return loadDocuments();
     final documents = await loadDocuments();
     var index = documents.indexWhere((d) => d.id == document.id);
     String? hitReason;
@@ -1000,6 +1017,7 @@ class StorageService {
 
   /// 新增书签；同位置已存在时直接返回原书签（不产生重复）
   Future<List<Bookmark>> addDocBookmark(Bookmark bookmark) async {
+    if (isPreviewId(bookmark.documentId)) return loadDocBookmarks();
     final bookmarks = await loadDocBookmarks();
     for (final existing in bookmarks) {
       if (existing.sameSpot(bookmark)) return bookmarks;
@@ -1022,6 +1040,7 @@ class StorageService {
 
   /// 删除某个文档的全部书签（文档被移出文档库时调用）
   Future<List<Bookmark>> removeDocBookmarksOf(String documentId) async {
+    if (isPreviewId(documentId)) return loadDocBookmarks();
     final bookmarks = await loadDocBookmarks();
     bookmarks.removeWhere((bookmark) => bookmark.documentId == documentId);
     await saveDocBookmarks(bookmarks);
