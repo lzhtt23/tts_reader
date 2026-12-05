@@ -7,9 +7,12 @@ import 'package:flutter/material.dart';
 // `RenderParagraph`（实测句子的真实排版盒，见 `_measureSentenceInParagraph`）
 import 'package:flutter/rendering.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:syncfusion_flutter_pdfviewer/pdfviewer.dart';
+// `hide Annotation`：PDF 库也导出一个同名类，而我们的批注模型叫 Annotation，
+// 本文件没用到 PDF 注释 API，直接隐藏掉这个名字，别让两套概念混在一起。
+import 'package:syncfusion_flutter_pdfviewer/pdfviewer.dart' hide Annotation;
 
 import '../models/bookmark.dart';
+import '../models/annotation.dart';
 import '../models/document.dart';
 import '../models/pdf_line_box.dart';
 import '../models/reader_paging.dart';
@@ -21,9 +24,11 @@ import '../services/document_cache.dart';
 import '../services/document_service.dart';
 import '../services/paragraph_reflow.dart';
 import '../services/speech_diagnostics.dart';
+import '../services/annotation_layout.dart';
 import '../services/storage_service.dart';
 import '../features/pdf_reading/pdf_read_session.dart';
 import '../tts/tts_manager.dart';
+import 'annotation_list_page.dart';
 import '../widgets/adaptive.dart';
 import '../widgets/speech_diag_overlay.dart';
 import 'export_audio_page.dart';
@@ -438,6 +443,15 @@ class _ReaderPageState extends State<ReaderPage> {
   ///
   /// 由 [_ParagraphView] 在构建后上报。跟随滚动靠它在**段内**定位到具体某一句，
   /// 而不是只把整段滚进视野（段很长时那等于没跟随）。
+  /// 本书全部批注（v1.25.0）
+  ///
+  /// 一本书的批注通常几十到几百条，全量读进内存没问题；分段时按
+  /// (章, 段) 过滤成小列表传给段落视图，避免每个段落都遍历全部。
+  List<Annotation> _annotations = const <Annotation>[];
+
+  /// 批注增删改就 +1，用来让 `_span` 的缓存失效
+  int _annotationsVersion = 0;
+
   final Map<String, List<(int, int, int)>> _sentenceSpans =
       <String, List<(int, int, int)>>{};
 
@@ -484,6 +498,7 @@ class _ReaderPageState extends State<ReaderPage> {
     PdfReadSession.instance.setForeground(false);
     _buildPdfViewer();
     unawaited(_reloadBookmarks());
+    unawaited(_reloadAnnotations());
     _parse();
     // 位置记忆埋点 A（进入）：进来时文档对象带着什么进度
     CrashLog.mark('位置[进入阅读页] docId=${widget.document.id} '
@@ -1379,6 +1394,190 @@ class _ReaderPageState extends State<ReaderPage> {
     return null;
   }
 
+  void _openAnnotations() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => AnnotationListPage(
+          document: widget.document,
+          onJump: _jumpToAnnotation,
+        ),
+      ),
+    );
+  }
+
+  /// 从批注列表跳回原文：把视图移到那一段
+  ///
+  /// 注意**不要**用 `_tts.speakFrom` —— 那会立刻开始朗读。用户从批注列表点过来
+  /// 只是想再看一眼那段话，突然出声是打扰。这里只移动游标与视图。
+  Future<bool> _jumpToAnnotation(Annotation a) async {
+    final doc = _doc;
+    if (doc == null || doc.isEmpty) return false;
+    if (a.chapter < 0 || a.chapter >= doc.chapters.length) return false;
+    final chapter = doc.chapters[a.chapter];
+    if (a.paragraph < 0 || a.paragraph >= chapter.paragraphs.length) {
+      return false;
+    }
+    // 与「打开文档」同一条路径：给 `_buildLayout` 一个起点，它会算出该在第几页
+    // 并重建分页控制器。不碰 `_tts`，所以不会突然出声。
+    _buildLayout(doc, (a.chapter, a.paragraph, 0));
+    setState(() {
+      _lastSpot = (a.chapter, a.paragraph, 0);
+    });
+    return true;
+  }
+
+  // ---------------- 批注（v1.25.0） ----------------
+
+  /// 长按正文：把点击处扩成词 → 弹面板（高亮 / 批注 / 疑问 / 删除）
+  ///
+  /// 为什么是"取词"而不是自由拖选：阅读页的正文是 `Text.rich`，改成
+  /// `SelectableText.rich` 会和现有的"点句朗读 + 滚动"手势打架。取词 + 面板里
+  /// 可编辑引用文本，能覆盖绝大多数批注需求。
+  Future<void> _handleParagraphLongPress(
+    int chapter,
+    int paragraph,
+    int charOffset,
+  ) async {
+    final doc = _doc;
+    if (doc == null || doc.isEmpty) return;
+    if (chapter < 0 || chapter >= doc.chapters.length) return;
+    final chapterObj = doc.chapters[chapter];
+    if (paragraph < 0 || paragraph >= chapterObj.paragraphs.length) return;
+    final String text = chapterObj.paragraphs[paragraph].text;
+    if (text.isEmpty) return;
+
+    final ({int start, int end}) word =
+        wordAt(text: text, charIndex: charOffset);
+    if (word.end <= word.start) return;
+    final String quote = text.substring(word.start, word.end);
+
+    // 已经标过就带出那条，面板上给"删除"
+    final Annotation? existing = annotationAt(
+      charIndex: (word.start + word.end) ~/ 2,
+      annotations: _annotationsOf(chapter, paragraph),
+    );
+
+    final _AnnotationAction? action = await showModalBottomSheet<_AnnotationAction>(
+      context: context,
+      showDragHandle: true,
+      builder: (BuildContext ctx) => _AnnotationSheet(
+        quote: quote,
+        existing: existing,
+      ),
+    );
+    if (action == null || !mounted) return;
+
+    if (action.delete) {
+      if (existing != null) {
+        await StorageService.instance.removeAnnotation(existing.id);
+        await _reloadAnnotations();
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('已删除批注')),
+        );
+      }
+      return;
+    }
+
+    // 写批注 / 疑问需要输入文字
+    String note = existing?.note ?? '';
+    if (action.kind != AnnotationKind.highlight) {
+      final String? input = await _askNoteText(
+        initial: note,
+        title: action.kind == AnnotationKind.question ? '记下疑问' : '写批注',
+        hint: action.kind == AnnotationKind.question
+            ? '我在这里没想通的是……'
+            : '这一段我的想法……',
+      );
+      if (input == null || !mounted) return;
+      note = input.trim();
+      if (note.isEmpty) {
+        // 只点了个"批注"却没写东西：当成纯高亮，别留个空记录
+        if (action.kind == AnnotationKind.note) return;
+      }
+    }
+
+    final Annotation annotation = Annotation(
+      id: existing?.id ??
+          'an${DateTime.now().microsecondsSinceEpoch}',
+      documentId: widget.document.id,
+      chapter: chapter,
+      paragraph: paragraph,
+      charStart: word.start,
+      charEnd: word.end,
+      quote: quote.length > Annotation.quoteLimit
+          ? quote.substring(0, Annotation.quoteLimit)
+          : quote,
+      note: note.length > Annotation.noteLimit
+          ? note.substring(0, Annotation.noteLimit)
+          : note,
+      tags: existing?.tags ?? const <String>[],
+      kind: action.kind,
+      at: existing?.at ?? DateTime.now(),
+    );
+    await StorageService.instance.upsertAnnotation(annotation);
+    await _reloadAnnotations();
+  }
+
+  /// 输入批注文字；返回 null 表示取消
+  Future<String?> _askNoteText({
+    required String initial,
+    required String title,
+    required String hint,
+  }) async {
+    final TextEditingController controller =
+        TextEditingController(text: initial);
+    try {
+      return await showDialog<String>(
+        context: context,
+        // 批注是用户正在写的东西，点到框外就丢太伤 —— 必须显式点取消/保存
+        barrierDismissible: false,
+        builder: (BuildContext ctx) => AlertDialog(
+          title: Text(title),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            maxLines: 5,
+            maxLength: Annotation.noteLimit,
+            decoration: InputDecoration(hintText: hint),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(controller.text),
+              child: const Text('保存'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      controller.dispose();
+    }
+  }
+
+  /// 取某一段的批注（段内批注一般 0~3 条，直接线性过滤）
+  List<Annotation> _annotationsOf(int chapter, int paragraph) {
+    if (_annotations.isEmpty) return const <Annotation>[];
+    return _annotations
+        .where((Annotation a) =>
+            a.chapter == chapter && a.paragraph == paragraph)
+        .toList();
+  }
+
+  /// 重新读批注并让 span 缓存失效
+  Future<void> _reloadAnnotations() async {
+    final List<Annotation> items = await StorageService.instance
+        .loadAnnotations(documentId: widget.document.id);
+    if (!mounted) return;
+    setState(() {
+      _annotations = items;
+      _annotationsVersion++;
+    });
+  }
+
   Future<void> _reloadBookmarks() async {
     final bookmarks = await StorageService.instance.loadDocBookmarks();
     if (!mounted) return;
@@ -1600,6 +1799,15 @@ class _ReaderPageState extends State<ReaderPage> {
                   isLabelVisible: _bookmarks.isNotEmpty,
                   label: Text('${_bookmarks.length}'),
                   child: const Icon(Icons.bookmarks_outlined),
+                ),
+              ),
+              IconButton(
+                tooltip: '批注',
+                onPressed: _doc == null ? null : _openAnnotations,
+                icon: Badge(
+                  isLabelVisible: _annotations.isNotEmpty,
+                  label: Text('${_annotations.length}'),
+                  child: const Icon(Icons.sticky_note_2_outlined),
                 ),
               ),
               IconButton(
@@ -3189,6 +3397,8 @@ class _ReaderPageState extends State<ReaderPage> {
       activeSentence: _activeSentence(cursor, chapter, paragraph),
       highlighted: _pageHighlighted(cursor, chapter, paragraph),
       wordRange: _wordRangeFor(cursor, chapter, paragraph),
+      annotations: _annotationsOf(chapter, paragraph),
+      annotationsVersion: _annotationsVersion,
       style: style,
       // 点句起读：**以点击的句子为优先**
       //
@@ -3206,6 +3416,9 @@ class _ReaderPageState extends State<ReaderPage> {
       // 点段落空白处：从该段第一句开始读
       onSpeakParagraph: () {
         _handleSentenceTap(chapter, paragraph, 0);
+      },
+      onLongPressAt: (int p, int offset) {
+        _handleParagraphLongPress(chapter, p, offset);
       },
       onUserTap: AutoSleepController.instance.notifyUserActivity,
       onSentenceSpans: _onSentenceSpans,
@@ -4083,21 +4296,6 @@ class _ReaderPageState extends State<ReaderPage> {
     return (top: top, bottom: bottom);
   }
 
-  /// 在渲染子树里找最内层的 [RenderParagraph]（段落文字的真实排版盒）
-  RenderParagraph? _findRenderParagraph(RenderObject root) {
-    RenderParagraph? found;
-    void visit(RenderObject node) {
-      if (found != null) return;
-      if (node is RenderParagraph) {
-        found = node;
-        return;
-      }
-      node.visitChildren(visit);
-    }
-
-    visit(root);
-    return found;
-  }
 
   /// 正在朗读的那一段、那一句相对本页视口的位置
   ///
@@ -5752,10 +5950,13 @@ class _ParagraphView extends StatefulWidget {
     required this.style,
     required this.onSpeakSentence,
     required this.onSpeakParagraph,
+    required this.onLongPressAt,
     required this.onUserTap,
     this.onSentenceSpans,
     this.cursorOnParagraph = false,
     this.wordRange,
+    this.annotations = const <Annotation>[],
+    this.annotationsVersion = 0,
   });
 
   final int chapterIndex;
@@ -5769,8 +5970,17 @@ class _ParagraphView extends StatefulWidget {
   final void Function(int sentence) onSpeakSentence;
   final VoidCallback onSpeakParagraph;
 
+  /// 长按某处：给出段落序号与**段内字符偏移**（用于取词/建批注）
+  final void Function(int paragraph, int charOffset) onLongPressAt;
+
   /// 用户点了正文：自动休眠的空闲计时重来
   final VoidCallback onUserTap;
+
+  /// 本段的批注（区间是段落内绝对偏移）
+  final List<Annotation> annotations;
+
+  /// 批注有增删改就 +1：`_span` 的缓存键里带上它，否则新批注不会重绘
+  final int annotationsVersion;
 
   /// 上报每句在本段文字里的字符区间 `(句下标, 起始, 结束)`
   ///
@@ -5844,6 +6054,8 @@ class _ParagraphViewState extends State<_ParagraphView> {
       widget.style.fontSize,
       widget.style.lineHeight,
       widget.style.letterSpacing,
+      // 批注增删改必须让缓存失效，否则新下划线要等下次重建才出现
+      widget.annotationsVersion,
     ];
     final cached = _spanCache;
     if (cached != null && _sameKey(cacheKey)) return cached;
@@ -5851,55 +6063,62 @@ class _ParagraphViewState extends State<_ParagraphView> {
     final sentences = widget.paragraph.sentences;
     final spans = <InlineSpan>[];
     final offsets = <(int, int, int)>[];
+    // 段落级批注切片只算一次，逐句裁到句内
+    final paragraphSlices = sliceAnnotations(
+      paragraphLength: widget.paragraph.text.length,
+      annotations: widget.annotations,
+    );
     var at = 0;
     for (var s = 0; s < sentences.length; s++) {
       final text = sentences[s].text;
       final bool isActive = widget.activeSentence == s;
       final ({int start, int end})? word =
           isActive ? widget.wordRange : null;
-      if (word == null || word.start >= word.end || word.start >= text.length) {
-        spans.add(
-          TextSpan(
-            text: text,
-            style: isActive
-                ? TextStyle(backgroundColor: highlight.$1, color: highlight.$2)
-                : null,
-            recognizer: _recognizer(s),
-          ),
-        );
-      } else {
-        // 句内三拆：前段（句底色）/ 当前词（强调色）/ 后段（句底色）
-        //
-        // 词区间来自引擎，**必须夹紧**：真机上有引擎给过超出文本长度的 end。
-        final int ws = word.start.clamp(0, text.length);
-        final int we = word.end.clamp(ws, text.length);
-        final TextStyle sentenceStyle =
-            TextStyle(backgroundColor: highlight.$1, color: highlight.$2);
-        if (ws > 0) {
-          spans.add(TextSpan(
-            text: text.substring(0, ws),
-            style: sentenceStyle,
-            recognizer: _recognizer(s),
-          ));
+      final sentenceNotes = clipToSentence(
+        sentenceStart: at,
+        sentenceLength: text.length,
+        paragraphSlices: paragraphSlices,
+      );
+      // 统一切分：词边界 ∪ 批注边界。不做嵌套样式 ——
+      // `backgroundColor` 只有一层，句底色和批注底色会互相盖掉，
+      // 所以"背景归朗读、下划线归批注"，靠两个不同的视觉通道共存。
+      final pieces = splitSentence(
+        length: text.length,
+        word: word,
+        annotations: sentenceNotes,
+      );
+      for (final SpanPiece piece in pieces) {
+        final Annotation? note = piece.annotation;
+        TextStyle? style;
+        if (piece.inWord) {
+          style = TextStyle(
+            backgroundColor: scheme.primary,
+            color: scheme.onPrimary,
+            fontWeight: FontWeight.w600,
+            decoration: note == null ? null : TextDecoration.underline,
+            decorationColor: note == null ? null : _annotationColor(scheme, note),
+            decorationThickness: 2,
+          );
+        } else if (isActive) {
+          style = TextStyle(
+            backgroundColor: highlight.$1,
+            color: highlight.$2,
+            decoration: note == null ? null : TextDecoration.underline,
+            decorationColor: note == null ? null : _annotationColor(scheme, note),
+            decorationThickness: 2,
+          );
+        } else if (note != null) {
+          style = TextStyle(
+            decoration: TextDecoration.underline,
+            decorationColor: _annotationColor(scheme, note),
+            decorationThickness: 2,
+          );
         }
-        if (we > ws) {
-          spans.add(TextSpan(
-            text: text.substring(ws, we),
-            style: TextStyle(
-              backgroundColor: scheme.primary,
-              color: scheme.onPrimary,
-              fontWeight: FontWeight.w600,
-            ),
-            recognizer: _recognizer(s),
-          ));
-        }
-        if (we < text.length) {
-          spans.add(TextSpan(
-            text: text.substring(we),
-            style: sentenceStyle,
-            recognizer: _recognizer(s),
-          ));
-        }
+        spans.add(TextSpan(
+          text: text.substring(piece.start, piece.end),
+          style: style,
+          recognizer: _recognizer(s),
+        ));
       }
       offsets.add((s, at, at + text.length));
       at += text.length;
@@ -5908,6 +6127,33 @@ class _ParagraphViewState extends State<_ParagraphView> {
     _spanCache = TextSpan(children: spans);
     _reportSpans(offsets);
     return _spanCache!;
+  }
+
+  /// 把屏幕上的长按点换算成"段内字符偏移"
+  ///
+  /// `details.localPosition` 是相对外层 GestureDetector 的，而真正排版文本的是
+  /// 里面的 RenderParagraph（还套了 padding），所以统一用 globalToLocal 转一次，
+  /// 别自己减 padding —— 那层结构改一次就会错。
+  void _reportLongPress(Offset globalPosition) {
+    final RenderObject? root = context.findRenderObject();
+    if (root is! RenderBox || !root.hasSize) return;
+    final RenderParagraph? paragraph = _findRenderParagraph(root);
+    if (paragraph == null) return;
+    final Offset local = paragraph.globalToLocal(globalPosition);
+    final TextPosition position = paragraph.getPositionForOffset(local);
+    widget.onLongPressAt(widget.paragraphIndex, position.offset);
+  }
+
+  /// 批注下划线颜色：类型不同颜色不同，一眼能分出"我标过"和"我有疑问"
+  static Color _annotationColor(ColorScheme scheme, Annotation note) {
+    switch (note.kind) {
+      case AnnotationKind.highlight:
+        return scheme.primary;
+      case AnnotationKind.note:
+        return scheme.tertiary;
+      case AnnotationKind.question:
+        return scheme.error;
+    }
   }
 
   /// 上报每句的字符区间（帧后执行，避免在 build 期间触发 setState）
@@ -5950,6 +6196,10 @@ class _ParagraphViewState extends State<_ParagraphView> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () => _onTap(widget.onSpeakParagraph),
+        // 长按正文 = 选词/加批注。不给位置就取不到词，所以必须用 onLongPressStart
+        onLongPressStart: (LongPressStartDetails details) {
+          _reportLongPress(details.globalPosition);
+        },
         child: DecoratedBox(
           decoration: BoxDecoration(
             color: widget.highlighted ? highlight.$1 : Colors.transparent,
@@ -5973,6 +6223,138 @@ class _ParagraphViewState extends State<_ParagraphView> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 从任意渲染子树里找出排版文本的那个 `RenderParagraph`
+///
+/// 段落视图的结构是 `Padding > GestureDetector > DecoratedBox > Padding > Text.rich`，
+/// 真正排版的是最内层的 `RenderParagraph`。按类型向下找，**不要写死层数** ——
+/// 中间多包一层，写死层数的写法就静默失效。
+RenderParagraph? _findRenderParagraph(RenderObject root) {
+  RenderParagraph? found;
+  void visit(RenderObject node) {
+    if (found != null) return;
+    if (node is RenderParagraph) {
+      found = node;
+      return;
+    }
+    node.visitChildren(visit);
+  }
+
+  visit(root);
+  return found;
+}
+
+/// 长按面板选的动作
+class _AnnotationAction {
+  const _AnnotationAction({required this.kind, this.delete = false});
+
+  final AnnotationKind kind;
+  final bool delete;
+}
+
+/// 长按正文后的底部面板：引用预览 + 四种动作
+class _AnnotationSheet extends StatelessWidget {
+  const _AnnotationSheet({required this.quote, this.existing});
+
+  final String quote;
+  final Annotation? existing;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme scheme = theme.colorScheme;
+    final Annotation? existed = existing;
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              existed == null ? '选中内容' : '已标过：${existed.kind.label}',
+              style: theme.textTheme.labelMedium
+                  ?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+            const SizedBox(height: 6),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHighest.withOpacity(0.5),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                quote,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodyMedium,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                _chip(
+                  context,
+                  icon: Icons.brush_outlined,
+                  label: '高亮',
+                  color: scheme.primary,
+                  action: const _AnnotationAction(kind: AnnotationKind.highlight),
+                ),
+                _chip(
+                  context,
+                  icon: Icons.edit_note,
+                  label: '写批注',
+                  color: scheme.tertiary,
+                  action: const _AnnotationAction(kind: AnnotationKind.note),
+                ),
+                _chip(
+                  context,
+                  icon: Icons.help_outline,
+                  label: '疑问',
+                  color: scheme.error,
+                  action: const _AnnotationAction(kind: AnnotationKind.question),
+                ),
+                if (existed != null)
+                  ActionChip(
+                    avatar: const Icon(Icons.delete_outline, size: 18),
+                    label: const Text('删除'),
+                    onPressed: () => Navigator.of(context)
+                        .pop(const _AnnotationAction(
+                          kind: AnnotationKind.highlight,
+                          delete: true,
+                        )),
+                  ),
+              ],
+            ),
+            if (existed != null && existed.hasNote) ...<Widget>[
+              const SizedBox(height: 12),
+              Text('我的批注', style: theme.textTheme.labelMedium),
+              const SizedBox(height: 4),
+              Text(existed.note, style: theme.textTheme.bodySmall),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _chip(
+    BuildContext context, {
+    required IconData icon,
+    required String label,
+    required Color color,
+    required _AnnotationAction action,
+  }) {
+    return ActionChip(
+      avatar: Icon(icon, size: 18, color: color),
+      label: Text(label),
+      onPressed: () => Navigator.of(context).pop(action),
     );
   }
 }

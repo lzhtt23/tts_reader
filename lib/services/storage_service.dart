@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/annotation.dart';
 import '../models/bookmark.dart';
 import '../models/document.dart';
 import '../models/reader_style.dart';
@@ -144,6 +145,12 @@ class StorageService {
   static const String _kAutoSleepStop = 'auto_sleep_stop_minutes';
   static const String _kReaderStyle = 'reader_style';
   static const String _kDocBookmarks = 'document_bookmarks';
+
+  /// 批注（v1.25.0）。与书签分开存：批注有区间与标签，量也可能大得多。
+  static const String _kAnnotations = 'annotations';
+
+  /// 批注总条数上限；超了淘汰最旧的（同 [maxDocBookmarks] 的思路）
+  static const int maxAnnotations = 2000;
   static const String _kDownloadTarget = 'download_target';
   static const String _kDownloadFolder = 'download_folder';
   static const String _kDownloadCustomPath = 'download_custom_path';
@@ -993,6 +1000,76 @@ class StorageService {
   static const int maxDocBookmarks = 500;
 
   /// 全部文档的书签，按创建时间倒序
+  // ---------------- 批注（v1.25.0） ----------------
+
+  Future<List<Annotation>> loadAnnotations({String? documentId}) async {
+    final List<Annotation> all = await _loadAllAnnotations();
+    if (documentId == null) return all;
+    return all.where((Annotation a) => a.documentId == documentId).toList();
+  }
+
+  Future<List<Annotation>> _loadAllAnnotations() async {
+    final String? raw = (await _sp).getString(_kAnnotations);
+    if (raw == null || raw.isEmpty) return <Annotation>[];
+    try {
+      final List<dynamic> list = jsonDecode(raw) as List<dynamic>;
+      final List<Annotation> items = list
+          .whereType<Map<String, dynamic>>()
+          .map(Annotation.fromJson)
+          .where((Annotation a) => a.id.isNotEmpty && a.documentId.isNotEmpty)
+          .toList();
+      // 新的在前：列表页直接就是倒序
+      items.sort((Annotation a, Annotation b) => b.at.compareTo(a.at));
+      return items;
+    } catch (_) {
+      return <Annotation>[]; // 数据损坏当作没有批注，不影响打开文档
+    }
+  }
+
+  Future<void> saveAnnotations(List<Annotation> items) async {
+    final List<Annotation> capped = items.length > maxAnnotations
+        ? items.sublist(0, maxAnnotations)
+        : items;
+    await (await _sp).setString(
+      _kAnnotations,
+      jsonEncode(capped.map((Annotation a) => a.toJson()).toList()),
+    );
+  }
+
+  /// 新增/更新一条批注；返回全部批注（新的在前）
+  ///
+  /// 预览文档（`preview:`）的批注**不落盘**：书读完就删了，批注留着只会指向
+  /// 一个不存在的文件。用户仍能在预览时标注并当场查看。
+  Future<List<Annotation>> upsertAnnotation(Annotation annotation) async {
+    if (isPreviewId(annotation.documentId)) return loadAnnotations();
+    final List<Annotation> all = await _loadAllAnnotations();
+    final int index =
+        all.indexWhere((Annotation a) => a.id == annotation.id);
+    if (index >= 0) {
+      all[index] = annotation;
+    } else {
+      all.insert(0, annotation);
+    }
+    await saveAnnotations(all);
+    return all;
+  }
+
+  Future<List<Annotation>> removeAnnotation(String id) async {
+    final List<Annotation> all = await _loadAllAnnotations();
+    all.removeWhere((Annotation a) => a.id == id);
+    await saveAnnotations(all);
+    return all;
+  }
+
+  /// 删除某本书的全部批注（删书时调用）
+  Future<List<Annotation>> removeAnnotationsOf(String documentId) async {
+    if (isPreviewId(documentId)) return loadAnnotations();
+    final List<Annotation> all = await _loadAllAnnotations();
+    all.removeWhere((Annotation a) => a.documentId == documentId);
+    await saveAnnotations(all);
+    return all;
+  }
+
   Future<List<Bookmark>> loadDocBookmarks() async {
     final raw = (await _sp).getString(_kDocBookmarks);
     if (raw == null || raw.isEmpty) return <Bookmark>[];
