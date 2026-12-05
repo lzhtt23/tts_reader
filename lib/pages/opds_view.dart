@@ -462,33 +462,89 @@ class _OpdsViewState extends State<OpdsView> {
       );
     }
     final String key = e.downloadUrl ?? '';
-    return CheckboxListTile(
+    final bool canPick = e.supported && !_running && _previewing == null && key.isNotEmpty;
+    return ListTile(
       dense: true,
       contentPadding: EdgeInsets.zero,
-      value: _selected.contains(key),
-      onChanged: e.supported && !_running && _previewing == null && key.isNotEmpty
-          ? (bool? on) => setState(() {
-                if (on == true) {
-                  _selected.add(key);
-                } else {
-                  _selected.remove(key);
-                }
-              })
-          : null,
+      leading: _coverThumb(e, scheme),
       title: Text(e.title, maxLines: 2, overflow: TextOverflow.ellipsis),
       subtitle: Text(
         e.supported ? e.subtitle : '${e.subtitle}（本应用不支持）',
       ),
-      // 「预览」与「勾选下载」是两件事：预览不入库、退出即删
-      secondary: e.supported
-          ? IconButton(
-              tooltip: '预览（不进文档库）',
-              onPressed: _previewing == null && !_running
-                  ? () => _previewEntry(e)
-                  : null,
-              icon: const Icon(Icons.visibility_outlined),
-            )
+      // 点整行 = 勾选/取消（和原来的 CheckboxListTile 行为一致）
+      onTap: canPick
+          ? () => setState(() {
+                if (_selected.contains(key)) {
+                  _selected.remove(key);
+                } else {
+                  _selected.add(key);
+                }
+              })
           : null,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          // 「预览」与「勾选下载」是两件事：预览不入库、退出即删
+          IconButton(
+            tooltip: e.supported ? '预览（不进文档库）' : '本应用不支持这个格式',
+            onPressed: e.supported && _previewing == null && !_running
+                ? () => _previewEntry(e)
+                : null,
+            icon: const Icon(Icons.visibility_outlined),
+          ),
+          Checkbox(
+            value: _selected.contains(key),
+            onChanged: canPick
+                ? (bool? on) => setState(() {
+                      if (on == true) {
+                        _selected.add(key);
+                      } else {
+                        _selected.remove(key);
+                      }
+                    })
+                : null,
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 列表里的小封面
+  ///
+  /// 封面走**同一个** BookOrbit 认证：`Image.network` 只能靠 headers 传 Basic 头，
+  /// 所以从 client 取现成的头。取不到/失败就退回一个格式色块 —— 别让列表因为
+  /// 一张图挂掉或留个空洞。
+  Widget _coverThumb(OpdsEntry e, ColorScheme scheme) {
+    const double w = 38;
+    const double h = 52;
+    final String? url = e.bestCover;
+    Widget fallback = Container(
+      width: w,
+      height: h,
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(3),
+      ),
+      alignment: Alignment.center,
+      child: Text(
+        e.format.isEmpty ? '?' : e.format,
+        style: TextStyle(fontSize: 9, color: scheme.onSurfaceVariant),
+      ),
+    );
+    if (url == null || url.isEmpty) return fallback;
+    return SizedBox(
+      width: w,
+      height: h,
+      child: Image.network(
+        url,
+        headers: _client?.authHeaders ?? const <String, String>{},
+        fit: BoxFit.cover,
+        // 缓存：同一本书反复滚动不必重复请求（配合 Flutter 的图片缓存）
+        cacheWidth: 120,
+        errorBuilder: (_, __, ___) => fallback,
+        loadingBuilder: (BuildContext ctx, Widget child, ImageChunkEvent? p) =>
+            p == null ? child : fallback,
+      ),
     );
   }
 

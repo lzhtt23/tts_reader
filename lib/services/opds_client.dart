@@ -18,6 +18,8 @@ class OpdsEntry {
     this.downloadUrl,
     this.format = '',
     this.size = 0,
+    this.coverUrl,
+    this.thumbnailUrl,
   });
 
   final String title;
@@ -35,6 +37,15 @@ class OpdsEntry {
 
   /// 字节数（对端没给就是 0）
   final int size;
+
+  /// 封面大图（`rel=.../image`）
+  final String? coverUrl;
+
+  /// 封面缩略图（`rel=.../image/thumbnail`）—— 列表里用它，省流量
+  final String? thumbnailUrl;
+
+  /// 列表/详情都可以用这个，优先缩略图
+  String? get bestCover => thumbnailUrl ?? coverUrl;
 
   bool get isNavigation => navUrl != null && downloadUrl == null;
 
@@ -102,6 +113,14 @@ class OpdsClient {
   final bool trustSelfSigned;
 
   final Duration timeout;
+
+  /// 给 `Image.network` 之类的取图用的请求头
+  ///
+  /// 封面链接和 feed 一样要认证，而 `Image.network` 只能靠 headers 传，
+  /// 所以这里把拼好的头暴露出去（空用户名时返回空表）。
+  Map<String, String> get authHeaders => _authHeader.isEmpty
+      ? const <String, String>{}
+      : <String, String>{'Authorization': _authHeader};
 
   String get _authHeader {
     if (username.isEmpty) return '';
@@ -187,6 +206,13 @@ class OpdsClient {
       final HttpClientResponse res = await req.close().timeout(timeout);
       if (res.statusCode == HttpStatus.unauthorized) {
         throw OpdsException('账号或密码不对');
+      }
+      if (res.statusCode == HttpStatus.conflict) {
+        // BookOrbit 在"这本书的交付变体状态不一致"时回 409。
+        // 重试没用（同一链接每次都 409），所以直接把话说明白，别让用户反复点。
+        throw OpdsException(
+          '这本书在书库里状态异常（HTTP 409），换一本或请在 BookOrbit 里重新扫描该书',
+        );
       }
       if (res.statusCode != 200) {
         throw OpdsException('下载失败（HTTP ${res.statusCode}）');
@@ -285,6 +311,8 @@ class OpdsClient {
     String dl = '';
     String format = '';
     int size = 0;
+    String thumb = '';
+    String cover = '';
 
     for (final XmlElement link in _children(e, 'link')) {
       final String rel = link.getAttribute('rel') ?? '';
@@ -292,6 +320,18 @@ class OpdsClient {
       final String href = link.getAttribute('href') ?? '';
       if (href.isEmpty) continue;
 
+      // 封面：OPDS 标准用 opds-spec 的 image / image/thumbnail
+      if (rel.endsWith('/image') || rel.endsWith('/image/thumbnail')) {
+        final String resolved = resolve(href);
+        if (resolved.isNotEmpty) {
+          if (rel.endsWith('/thumbnail')) {
+            thumb = resolved;
+          } else {
+            cover = resolved;
+          }
+        }
+        continue;
+      }
       // 目录
       if (rel == 'subsection' || type.contains('kind=navigation')) {
         if (nav.isEmpty) nav = resolve(href);
@@ -328,6 +368,8 @@ class OpdsClient {
       downloadUrl: dl.isEmpty ? null : dl,
       format: format,
       size: size,
+      thumbnailUrl: thumb.isEmpty ? null : thumb,
+      coverUrl: cover.isEmpty ? null : cover,
     );
   }
 

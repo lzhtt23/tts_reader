@@ -90,6 +90,49 @@ void main() {
       expect(f.entries.first.supported, isFalse);
     });
 
+    test('封面：thumbnail 与 cover 分开解析，bestCover 优先缩略图', () {
+      final OpdsFeed f = OpdsClient.parseFeed(
+        feed('''
+        <entry>
+          <title>带封面的书</title>
+          <link rel="http://opds-spec.org/image" href="/api/v1/opds/172/cover?t=1.4" type="image/jpeg"/>
+          <link rel="http://opds-spec.org/image/thumbnail" href="/api/v1/opds/172/thumbnail?t=1.4" type="image/jpeg"/>
+          <link rel="http://opds-spec.org/acquisition" href="/get/1.epub" type="application/epub+zip"/>
+        </entry>'''),
+        base: Uri.parse('http://host/api/v1/opds/catalog'),
+      );
+      final OpdsEntry e = f.entries.first;
+      expect(e.coverUrl, 'http://host/api/v1/opds/172/cover?t=1.4');
+      expect(e.thumbnailUrl, 'http://host/api/v1/opds/172/thumbnail?t=1.4');
+      expect(e.bestCover, e.thumbnailUrl, reason: '列表里用缩略图，省流量');
+    });
+
+    test('只有大图时 bestCover 回退到大图', () {
+      final OpdsFeed f = OpdsClient.parseFeed(
+        feed('''
+        <entry>
+          <title>只有大图</title>
+          <link rel="http://opds-spec.org/image" href="/c.jpg" type="image/jpeg"/>
+          <link rel="http://opds-spec.org/acquisition" href="/g.epub" type="application/epub+zip"/>
+        </entry>'''),
+        base: Uri.parse('http://host/opds'),
+      );
+      expect(f.entries.first.thumbnailUrl, isNull);
+      expect(f.entries.first.bestCover, 'http://host/c.jpg');
+    });
+
+    test('没有封面时 bestCover 为 null（界面画占位块）', () {
+      final OpdsFeed f = OpdsClient.parseFeed(
+        feed('''
+        <entry>
+          <title>无封面</title>
+          <link rel="http://opds-spec.org/acquisition" href="/g.pdf" type="application/pdf"/>
+        </entry>'''),
+        base: Uri.parse('http://host/opds'),
+      );
+      expect(f.entries.first.bestCover, isNull);
+    });
+
     test('作者与摘要', () {
       final OpdsFeed f = OpdsClient.parseFeed(
         feed('''
