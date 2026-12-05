@@ -119,6 +119,21 @@ class StorageService {
   static const String _kPdfCrops = 'pdf_crop_insets';
   /// 点正文空白处是否呼出/收起控制栏（v1.22.73，默认开）
   static const String _kTapBlankToggles = 'tap_blank_toggles_controls';
+  /// OPDS（BookOrbit）连接配置（v1.23.1）
+  ///
+  /// 只存本机：地址、账号、密码、是否信任自签证书。
+  /// 密码是明文 —— 这是"连自己家书库"的便利换来的，写在界面提示里。
+  static const String _kOpdsSource = 'opds_source';
+
+  Map<String, Object?> _opdsSource = const <String, Object?>{};
+
+  Map<String, Object?> get opdsSource => Map<String, Object?>.unmodifiable(_opdsSource);
+
+  Future<void> setOpdsSource(Map<String, Object?> value) async {
+    _opdsSource = Map<String, Object?>.of(value);
+    await (await _sp).setString(_kOpdsSource, jsonEncode(_opdsSource));
+  }
+
   /// 文档库显示方式（v1.22.76）：auto / list / c2 / c3
   static const String _kLibraryLayout = 'library_layout';
 
@@ -514,6 +529,7 @@ class StorageService {
     tapBlankTogglesControls.value = sp.getBool(_kTapBlankToggles) ?? true;
     collapsedSettingGroups.value =
         (sp.getStringList(_kCollapsedGroups) ?? const <String>[]).toSet();
+    _loadOpdsSource(sp.getString(_kOpdsSource));
     final String layout = sp.getString(_kLibraryLayout) ?? 'auto';
     libraryLayout.value =
         (layout == 'list' || layout == 'c2' || layout == 'c3') ? layout : 'auto';
@@ -680,6 +696,21 @@ class StorageService {
       _pdfCrops = out;
     } catch (_) {
       _pdfCrops = <String, Map<String, double>>{};
+    }
+  }
+
+  void _loadOpdsSource(String? raw) {
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final Object? decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        _opdsSource = <String, Object?>{
+          for (final MapEntry<dynamic, dynamic> e in decoded.entries)
+            if (e.key is String) e.key as String: e.value,
+        };
+      }
+    } catch (_) {
+      _opdsSource = const <String, Object?>{};
     }
   }
 

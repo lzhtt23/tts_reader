@@ -12,6 +12,7 @@ import '../services/lan_upload_server.dart';
 import '../services/library_import.dart';
 import '../services/storage_service.dart';
 import 'lan_device_view.dart';
+import 'opds_view.dart';
 
 /// 局域网同步（v1.23.0 由「局域网传书」升级）
 ///
@@ -40,7 +41,7 @@ class _Received {
 class _LanUploadPageState extends State<LanUploadPage>
     with SingleTickerProviderStateMixin {
   final LanUploadServer _server = LanUploadServer();
-  late final TabController _tabs = TabController(length: 2, vsync: this);
+  late final TabController _tabs = TabController(length: 3, vsync: this);
   final LanDiscovery _discovery = LanDiscovery();
 
   /// 本机书库的内存快照
@@ -68,6 +69,13 @@ class _LanUploadPageState extends State<LanUploadPage>
         setState(() => _error = message);
       };
     unawaited(_start());
+  }
+
+  /// 从别处收到书之后：累加计数、刷新书库快照（对端来拉时能看到新书）
+  Future<void> _afterImport(int n) async {
+    _imported += n;
+    _books = await StorageService.instance.loadDocuments();
+    if (mounted) setState(() {});
   }
 
   /// 本机书库 → 给对端看的书目（只给能读的格式）
@@ -189,6 +197,7 @@ class _LanUploadPageState extends State<LanUploadPage>
             tabs: const <Widget>[
               Tab(text: '收书'),
               Tab(text: '附近设备'),
+              Tab(text: 'BookOrbit'),
             ],
           ),
         ),
@@ -198,12 +207,9 @@ class _LanUploadPageState extends State<LanUploadPage>
             _receiveTab(scheme),
             LanDeviceView(
               server: _server,
-              onDownloaded: (int n) async {
-                _imported += n;
-                _books = await StorageService.instance.loadDocuments();
-                if (mounted) setState(() {});
-              },
+              onDownloaded: _afterImport,
             ),
+            OpdsView(onDownloaded: _afterImport),
           ],
         ),
       ),
