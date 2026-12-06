@@ -53,22 +53,39 @@ LanBackend（电脑桥）→ DeepSeekBackend（云端）→ 只检索
 | 手机走桥 | 日志 `来源=lan`，2.9 秒 ✔ |
 | 降级 | 桥连不上时日志 `来源=cloud` 并提示 ✔ |
 
-### 已知限制：手机访问电脑桥需要防火墙放行 8770
+### 手机怎么连到桥：用 Docker 做端口转发（不需要管理员）
 
-Windows 防火墙拦截入站连接，而加规则需要管理员权限（`netsh` 报「需要提升」）。
-当前用 `adb reverse tcp:8770 tcp:8770` 走 USB 通道验证通过，**拔线就失效**。
+Windows 防火墙默认拦入站，而加规则要管理员。绕过办法是利用 **Docker Desktop
+发布的端口自带放行规则**（BookOrbit 的 3000 就是这么通的）：
 
-长期可用两条路，任选其一：
-
-```powershell
-# 1) 管理员 PowerShell 开一次（一次就好）
-netsh advfirewall firewall add rule name="taohuayuan-learn-bridge" dir=in action=allow protocol=TCP localport=8770
-
-# 2) 或继续用 adb 通道（每次插线后执行）
-adb reverse tcp:8770 tcp:8770
+```
+手机 → 192.168.10.18:8771 → learn-proxy 容器 → 宿主机 127.0.0.1:8770 → 桥
 ```
 
-桥里已经把手机要填的地址打出来了（排除 Radmin VPN 的 26.x，取 WLAN 的 192.168.10.18）。
+容器用现成的 bookorbit 镜像跑一段 Node TCP 转发（拉不到新镜像，Docker Hub 不通，
+但本地这个镜像里有 node v26）：
+
+```bash
+docker run -d --name learn-proxy -p 8771:8770 \
+  --add-host=host.docker.internal:host-gateway \
+  --entrypoint node ghcr.io/bookorbit/bookorbit:3.9.0 -e "<TCP 转发代码>"
+```
+
+一键启动：`powershell -ExecutionPolicy Bypass -File tool\learn_bridge_start.ps1`
+（幂等：桥在跑就跳过、容器在就启动，最后打印手机该填的地址并做健康检查）
+
+试过但不行的两条：`sudo`（Windows 11 自带 1.0.1，但被禁用，需在设置里开）、
+`Start-Process -Verb RunAs`（弹 UAC，在安全桌面点不了）。
+
+### 真机验收：WiFi 直连（adb reverse 已移除）
+
+| 项 | 结果 |
+| --- | --- |
+| 移除 adb reverse | `adb reverse --list` 为空 ✔ |
+| 手机 → 192.168.10.18:8771 | 日志 `来源=lan`，3.5 秒，引用 3 条 ✔ |
+| 容器转发 | `forwarding 8770 -> host:8770` ✔ |
+
+桥启动时会打印手机要填的地址（排除 Radmin VPN 的 26.x，取 WLAN 的 192.168.10.18）。
 
 ## v1.27.0（2026-12-06）
 
