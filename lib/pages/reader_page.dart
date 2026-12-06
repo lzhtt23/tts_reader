@@ -30,6 +30,7 @@ import '../features/pdf_reading/pdf_read_session.dart';
 import '../tts/tts_manager.dart';
 import 'annotation_list_page.dart';
 import 'book_search_page.dart';
+import 'learn_page.dart';
 import '../widgets/adaptive.dart';
 import '../widgets/speech_diag_overlay.dart';
 import 'export_audio_page.dart';
@@ -1426,6 +1427,17 @@ class _ReaderPageState extends State<ReaderPage> {
   ///
   /// 与「打开文档」同一条路径：给 `_buildLayout` 一个起点，它会算出该在第几页
   /// 并重建分页控制器；不碰 `_tts`，所以不会出声。
+  /// 某一段的纯文本（给答疑做上下文）
+  String? _paragraphContext(int chapter, int paragraph) {
+    final doc = _doc;
+    if (doc == null || doc.isEmpty) return null;
+    if (chapter < 0 || chapter >= doc.chapters.length) return null;
+    final ch = doc.chapters[chapter];
+    if (paragraph < 0 || paragraph >= ch.paragraphs.length) return null;
+    final text = ch.paragraphs[paragraph].text.trim();
+    return text.isEmpty ? null : text;
+  }
+
   bool _jumpToSpot(int chapter, int paragraph) {
     final doc = _doc;
     if (doc == null || doc.isEmpty) return false;
@@ -1485,6 +1497,24 @@ class _ReaderPageState extends State<ReaderPage> {
     );
     if (action == null || !mounted) return;
 
+    if (action.ask) {
+      // 带着选中句去问：让模型看到原文，而不是凭记忆说
+      final doc = _doc;
+      if (doc == null || !mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => LearnPage(
+            document: doc,
+            documentModel: widget.document,
+            chapter: chapter,
+            paragraph: paragraph,
+            quote: quote,
+            context: _paragraphContext(chapter, paragraph),
+          ),
+        ),
+      );
+      return;
+    }
     if (action.search) {
       // 「全书搜这个词」：这是答疑三层里的底座——只定位、不解释
       if (!mounted) return;
@@ -6293,6 +6323,7 @@ class _AnnotationAction {
     required this.kind,
     this.delete = false,
     this.search = false,
+    this.ask = false,
   });
 
   final AnnotationKind kind;
@@ -6300,6 +6331,9 @@ class _AnnotationAction {
 
   /// 不写批注，改成"在全书里搜这个词"
   final bool search;
+
+  /// 不写批注，改成"问 AI（带着这句原文）"
+  final bool ask;
 }
 
 /// 长按正文后的底部面板：引用预览 + 四种动作
@@ -6366,6 +6400,16 @@ class _AnnotationSheet extends StatelessWidget {
                   label: '疑问',
                   color: scheme.error,
                   action: const _AnnotationAction(kind: AnnotationKind.question),
+                ),
+                ActionChip(
+                  avatar: Icon(Icons.auto_awesome, size: 18, color: scheme.primary),
+                  label: const Text('问 AI'),
+                  onPressed: () => Navigator.of(context).pop(
+                    const _AnnotationAction(
+                      kind: AnnotationKind.highlight,
+                      ask: true,
+                    ),
+                  ),
                 ),
                 ActionChip(
                   avatar: Icon(Icons.search, size: 18, color: scheme.primary),

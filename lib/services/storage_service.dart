@@ -126,6 +126,22 @@ class StorageService {
   /// 密码是明文 —— 这是"连自己家书库"的便利换来的，写在界面提示里。
   static const String _kOpdsSource = 'opds_source';
 
+  /// 答疑配置（v1.27.0）：云端 API key / baseUrl / model、桥地址
+  ///
+  /// ⚠️ key 明文存本机 —— 这是"户外也能答疑"换来的，界面上必须写明。
+  /// 不硬编码进 APK：反编译就泄露了，用户自己填、自己删。
+  static const String _kLearnConfig = 'learn_config';
+
+  Map<String, Object?> _learnConfig = const <String, Object?>{};
+
+  Map<String, Object?> get learnConfig =>
+      Map<String, Object?>.unmodifiable(_learnConfig);
+
+  Future<void> setLearnConfig(Map<String, Object?> value) async {
+    _learnConfig = Map<String, Object?>.of(value);
+    await (await _sp).setString(_kLearnConfig, jsonEncode(_learnConfig));
+  }
+
   Map<String, Object?> _opdsSource = const <String, Object?>{};
 
   Map<String, Object?> get opdsSource => Map<String, Object?>.unmodifiable(_opdsSource);
@@ -537,6 +553,7 @@ class StorageService {
     collapsedSettingGroups.value =
         (sp.getStringList(_kCollapsedGroups) ?? const <String>[]).toSet();
     _loadOpdsSource(sp.getString(_kOpdsSource));
+    _loadLearnConfig(sp.getString(_kLearnConfig));
     final String layout = sp.getString(_kLibraryLayout) ?? 'auto';
     libraryLayout.value =
         (layout == 'list' || layout == 'c2' || layout == 'c3') ? layout : 'auto';
@@ -705,6 +722,21 @@ class StorageService {
       _pdfCrops = out;
     } catch (_) {
       _pdfCrops = <String, Map<String, double>>{};
+    }
+  }
+
+  void _loadLearnConfig(String? raw) {
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final Object? decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        _learnConfig = <String, Object?>{
+          for (final MapEntry<dynamic, dynamic> e in decoded.entries)
+            if (e.key is String) e.key as String: e.value,
+        };
+      }
+    } catch (_) {
+      _learnConfig = const <String, Object?>{};
     }
   }
 
