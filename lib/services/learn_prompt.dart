@@ -165,6 +165,13 @@ String buildUserMessage({
   }
   buf.writeln();
   buf.writeln('【我的问题】${question.trim()}');
+  // 真机踩到的坑：从长按进来时带着选中原文，用户却手打了**另一个**问题
+  // （问「苏共二十大是怎么回事」），模型被选中句的强上下文带偏，
+  // 跑去讲那句原文里的概念。所以这里显式给它一个"可以忽略原文"的许可。
+  if (quote != null && quote.trim().isNotEmpty) {
+    buf.writeln('（若这个问题与上面的选中原文无关，请忽略原文，直接回答问题；'
+        'intent 按问题本身判断，不要因为选中的是理论段落就判成 concept。）');
+  }
   return buf.toString();
 }
 
