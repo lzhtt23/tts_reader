@@ -441,8 +441,7 @@ class _ReaderPageState extends State<ReaderPage> {
   /// 跳转代次：新的跳转一发起，旧的微调循环立刻退出（防止多个循环抢滚动位置）
   int _jumpToken = 0;
 
-  /// 上一次真正跑过跟随滚动的游标（v1.28.1：避免每个词都重算几何）
-  (int, int, int)? _lastFollowedCursor;
+
 
   /// 已构建段落的每句字符区间：`"章:段" → [(句, 起, 止)]`
   ///
@@ -1857,20 +1856,15 @@ class _ReaderPageState extends State<ReaderPage> {
         // 都跑一遍 `_followCursor`：`getPositionForOffset` 几何测量 + 一串日志，
         // 然后 99% 的结论是「不滚」。
         //
-        // 跟随滚动按**句**对齐，句没变就没必要重算。这里记住上次跟过的游标，
-        // 相同就跳过 —— 但**只在闸门放开时记录**，否则被闸门挡掉的那次
-        // 会变成"永远不再重试"（原来靠每次 build 重跑来兜这个底）。
         final cursor = _tts.highlightCursor;
         if (cursor != null) {
-          final bool gated = _userScrolling ||
-              _autoFollowSuppressed ||
-              _pageTurning ||
-              _inPageSettleWindow ||
-              _revealBusy;
-          if (!gated && cursor != _lastFollowedCursor) {
-            _lastFollowedCursor = cursor;
-            _followCursor(cursor);
-          }
+          // ⚠️ v1.28.2 试过"游标没变就跳过"来省几何测量（实测 50 秒 203 次 → 4 次），
+          // **但那是错的**：这 203 次里混着 `_ensureSentenceVisible()` 的持续校正，
+          // 它负责"句子贴边/出界时拉回来"。跳过之后可靠测试立刻失败
+          // （高亮框停在 651px，屏幕只有 600px），用户看到的就是句子掉到屏幕外。
+          //
+          // 实测也表明那不是瓶颈（滚动仍是 60fps）。所以这里保持无条件调用。
+          _followCursor(cursor);
         }
         return Scaffold(
           appBar: AppBar(
@@ -4985,7 +4979,10 @@ class _ReaderPageState extends State<ReaderPage> {
   /// 想更平滑就继续缩小这个差（但太小会变成每句都滚）。
   static const double _followAlignRatio = 0.44;
 
-  void _followSentence((int, int, int) cursor, (int, int, int) span) {
+  /// 跟随滚动：句子下沿最多允许贴到视口这个比例（v1.28.2）
+  ///
+  /// 只对齐句心会让长句底部冲出屏幕；这条保证滚完之后句底至少还有 8% 余量。
+    void _followSentence((int, int, int) cursor, (int, int, int) span) {
     // 只滚**当前页**的控制器：翻页动画由 PageView 负责，
     // 拿别页的控制器去滚会互相打架（也是「页面乱动」的一个来源）。
     final scroll = _pageScroll(_displayedPage);
@@ -5069,17 +5066,17 @@ class _ReaderPageState extends State<ReaderPage> {
     // 一算要挪 232px —— 位移其实由「句子走了多远」决定，不是参数差决定，
     // 所以光调比例压不下来。
     //
-    // 改成只挪到「刚好回到下界内侧」：位移 = 句心 − 下界，实测约 107px（原来一半）。
-    // 代价是句子停在 62% 线附近（偏下），换来的是每次挪得少、触发更频繁，
-    // 观感更接近"跟着走"而不是"被拽一下"。
+    // 目标：把**句心**对齐到视口 44%（原 38%）。
     //
-    // 另给一个下限：挪完不能低于 _followAlignRatio（否则句子贴到屏幕底边）。
-    final double minimal = scrollPosition.pixels + sentenceCenter - bottomLimit;
-    final double centered =
-        scrollPosition.pixels + sentenceCenter - viewportHeight * _followAlignRatio;
-    // 取二者中更靠近当前位置的那个（即位移更小），但不能让句子低于 44% 线
+    // ★v1.28.2 的教训：中途试过"最小移动"（只把句子挪回刚好不触发的位置），
+    // 短段落确实更平滑，但**高段落后半段会累积滞后**——每次挪得少、推进得快，
+    // 十几句之后画面已经贴到内容底部，句子下沿冲出屏幕（可靠测试实测：
+    // 框底 651px vs 屏幕 600px，"高亮框下半截不见了"）。
+    //
+    // 所以这里退回"对齐到 44%"：滚得远一点，但不会越界。
+    // 真正减少"跳"的手段是**拉长动画时长**（200→380ms，速度减半），那个没有副作用。
     final double want =
-        (minimal > centered ? minimal : centered)
+        (scrollPosition.pixels + sentenceCenter - viewportHeight * _followAlignRatio)
             .clamp(0.0, scrollPosition.maxScrollExtent);
     if ((want - scrollPosition.pixels).abs() < 2) {
       _followLog('不滚', '目标=${want.toStringAsFixed(1)} 与当前偏移之差<2px');

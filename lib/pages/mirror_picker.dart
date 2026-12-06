@@ -222,13 +222,28 @@ class _MirrorSheetState extends State<_MirrorSheet> {
                           itemBuilder: (context, index) {
                             final entry = entries[index];
                             final scheme = theme.colorScheme;
+                            // 三种状态三种颜色（v1.28.2）：
+                            // 能用 → 主题色；需代理 → 琥珀（不是坏了，是够不着）；
+                            // 真失败 → 红。以前后两种都是红，用户会把"要挂代理"
+                            // 误读成"这个镜像死了"，于是白折腾换源。
+                            final bool proxy = entry.needsProxy;
+                            final Color color = entry.usable
+                                ? scheme.primary
+                                : (proxy ? const Color(0xFFB26A00) : scheme.error);
+                            final IconData icon = entry.usable
+                                ? Icons.check_circle_outline
+                                : (proxy ? Icons.vpn_key_outlined : Icons.error_outline);
                             return ListTile(
-                              leading: Icon(
-                                entry.usable ? Icons.check_circle_outline : Icons.error_outline,
-                                color: entry.usable ? scheme.primary : scheme.error,
+                              leading: Icon(icon, color: color),
+                              title: Text(entry.host,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(color: entry.usable ? null : color)),
+                              subtitle: Text(
+                                '${entry.statusLabel} · ${entry.url}',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
                               ),
-                              title: Text(entry.host, maxLines: 1, overflow: TextOverflow.ellipsis),
-                              subtitle: Text('${entry.statusLabel} · ${entry.url}'),
                               onTap: () => Navigator.pop(context, entry),
                             );
                           },

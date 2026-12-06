@@ -26,14 +26,35 @@ class MirrorEntry {
   /// 能不能用
   bool get usable => status == 'UP' || status == 'PROTECTED';
 
+  /// 官方域名 + 本机探测不通（v1.28.2）
+  ///
+  /// 与「不可用」是两件事：z-lib.sk 这类官方站在大陆直连必然超时，
+  /// 但配好代理就能开。以前一律标成红色「不可用」，用户会以为站挂了，
+  /// 于是不停去换镜像——其实换个能用的镜像和挂代理是两条路，得分开说。
+  bool get needsProxy => status == 'PROXY';
+
   /// 状态的中文说明
   String get statusLabel => switch (status) {
     'UP' => '可用',
     'PROTECTED' => '可用（有防护）',
     'DEGRADED' => '不稳定',
+    'PROXY' => '需代理',
     'DOWN' => '不可用',
     'TIMEOUT' => '超时',
     _ => '未知',
+  };
+
+  /// 状态的一句话解释（卡片副标题用）
+  ///
+  /// 「需代理」必须说清"不是站坏了"，否则用户看到它就以为是失效。
+  String get statusHint => switch (status) {
+    'UP' => '直连可用',
+    'PROTECTED' => '直连可用 · 有反爬验证',
+    'DEGRADED' => '能连但响应异常',
+    'PROXY' => '官方域名，需代理访问（不是站挂了）',
+    'DOWN' => '连不上',
+    'TIMEOUT' => '连接超时',
+    _ => '',
   };
 
   Map<String, String> toJson() => <String, String>{
@@ -268,15 +289,25 @@ class BookSourceDirectory {
       if (code >= 200 && code < 400) {
         status = entry.usable ? entry.status : 'UP';
       } else if (code == 401 || code == 403 || code == 407) {
-        status = 'DOWN'; // 被档 = 本机打不开（用户口径：算不可达）
+        // 被挡：官方域名多半是地域限制（挂代理可解），第三方就是真挡了
+        status = isOfficialHost(entry.host) ? 'PROXY' : 'DOWN';
       } else {
         status = 'DEGRADED';
       }
       return MirrorEntry(url: entry.url, host: entry.host, status: status);
     } on TimeoutException {
-      return MirrorEntry(url: entry.url, host: entry.host, status: 'TIMEOUT');
+      // 官方域名超时 = 大概率需要代理，不是站挂了
+      return MirrorEntry(
+        url: entry.url,
+        host: entry.host,
+        status: isOfficialHost(entry.host) ? 'PROXY' : 'TIMEOUT',
+      );
     } catch (_) {
-      return MirrorEntry(url: entry.url, host: entry.host, status: 'DOWN');
+      return MirrorEntry(
+        url: entry.url,
+        host: entry.host,
+        status: isOfficialHost(entry.host) ? 'PROXY' : 'DOWN',
+      );
     }
   }
 
@@ -734,8 +765,11 @@ class BookSourceDirectory {
         'UP' => 4,
         'PROTECTED' => 3,
         'DEGRADED' => 2,
-        'UNKNOWN' => 1,
-        _ => 0, // DOWN / TIMEOUT
+        // 需代理排在这里：它比"未知"可信（至少知道为什么打不开），
+        // 但绝不该排到"能用"那一档去
+        'PROXY' => 1,
+        'UNKNOWN' => 0,
+        _ => -1, // DOWN / TIMEOUT
       };
 
   // ---------------- getzlib.com 解析（v1.21.22 新增） ----------------
@@ -785,6 +819,31 @@ class BookSourceDirectory {
       return const <MirrorEntry>[];
     }
     return _sorted(entries);
+  }
+
+  /// Z-Library 的**官方**域名（v1.28.2）
+  ///
+  /// 判断"需不需要代理"只看这张表：表里的是官方站，大陆直连必然不通，
+  /// 探测失败应显示「需代理」；表外的是第三方镜像，失败就是真失败。
+  ///
+  /// 官方域名会变（z-lib.org → z-lib.sk → …），这张表跟着更新即可；
+  /// 它只影响**提示文案**，不影响可用性判断。
+  static const Set<String> officialHosts = <String>{
+    'z-lib.org', 'z-lib.sk', 'z-lib.fm', 'z-lib.io', 'z-lib.gs',
+    'z-library.sk', 'z-library.rs', 'z-library.se', 'z-library.is',
+    '1lib.sk', '1lib.hu', '1lib.domains',
+    'singlelogin.re', 'singlelogin.se', 'singlelogin.site', 'singlelogin.me',
+  };
+
+  /// 这个 host 是不是官方域名
+  static bool isOfficialHost(String host) {
+    final String h = host.toLowerCase();
+    if (officialHosts.contains(h)) return true;
+    // 去掉 www. / 子域名后再比对（bg.z-lib.sk 这类）
+    for (final String o in officialHosts) {
+      if (h.endsWith('.$o')) return true;
+    }
+    return false;
   }
 
   /// 只收 Z-Library 自家域名（`z-lib.*` / `zlibrary*` / `*.z-lib.*`）

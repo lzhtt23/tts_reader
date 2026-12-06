@@ -35,6 +35,7 @@ import '../services/web_select_bridge.dart';
 import '../services/web_translate.dart';
 import '../services/yuedu_link_script.dart';
 import '../tts/tts_manager.dart';
+import '../services/book_source_directory.dart' show MirrorEntry;
 import 'mirror_picker.dart';
 
 /// 内置浏览器：网页下载 PDF / EPUB / TXT 后自动导入文档库并朗读，
@@ -1015,6 +1016,80 @@ class _BrowserPageState extends State<BrowserPage> {
   }
 
   /// 起始页底部：历史 / 收藏夹 / 新增快捷方式
+  /// 起始页首屏的 Z-Library 入口（v1.28.2，方案 2）
+  ///
+  /// 为什么单独做一张大卡：这个 app 的主线是「找书 → 下载 → 朗读」，
+  /// 而 Z-Library 原本藏在 ⋮ → 书源 → 选中，三层。
+  ///
+  /// 卡片本身不读实时状态（`BookSourceDirectory` 是纯静态类，探测要走异步），
+  /// 状态交给点开后的镜像选择器 —— 那里已经区分「可用 / 需代理 / 不可用」三种，
+  /// 尤其「需代理」用琥珀色并注明"不是站坏了"。
+  Widget _zlibCard(ThemeData theme) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Material(
+        color: const Color(0xFF241F2E),
+        borderRadius: BorderRadius.circular(14),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: () => unawaited(_openZLibrary()),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 11, 12, 11),
+            child: Row(
+              children: <Widget>[
+                Container(
+                  width: 38,
+                  height: 38,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF4A4A4A),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Text('Z',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 15,
+                      )),
+                ),
+                const SizedBox(width: 11),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text('去 Z-Library 找书',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          )),
+                      SizedBox(height: 2),
+                      Text(
+                        '搜书名 / 作者 · 点开可选镜像',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: Color(0xFFCFC4E0), fontSize: 10.5),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(Icons.chevron_right, color: Colors.white, size: 20),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 打开 Z-Library：走镜像选择器（它内部会读缓存/探测，并标出「需代理」）
+  Future<void> _openZLibrary() async {
+    if (!mounted) return;
+    final MirrorEntry? mirror = await showMirrorPicker(context);
+    if (mirror == null || !mounted) return;
+    await _open(mirror.url);
+  }
+
   Widget _startPageActions(ThemeData theme) {
     Widget item({
       required Key key,
@@ -2709,7 +2784,10 @@ initialUrlRequest: URLRequest(url: WebUri('about:blank')),
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
           children: <Widget>[
             _startPageSearch(theme),
-            const SizedBox(height: 20),
+            const SizedBox(height: 12),
+            // Z-Library 入口放搜索框正下方：找书是这个 app 的第一动作
+            _zlibCard(theme),
+            const SizedBox(height: 12),
             _startPageActions(theme),
             const SizedBox(height: 24),
             Row(

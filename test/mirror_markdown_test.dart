@@ -171,4 +171,41 @@ void main() {
       expect(hit.length, greaterThanOrEqualTo(3), reason: '三个源都要被请求到');
     });
   });
+
+  group('官方域名 → 需代理（v1.28.2）', () {
+    test('官方域名判定（含子域）', () {
+      expect(BookSourceDirectory.isOfficialHost('z-lib.sk'), isTrue);
+      expect(BookSourceDirectory.isOfficialHost('z-lib.org'), isTrue);
+      expect(BookSourceDirectory.isOfficialHost('z-library.sk'), isTrue);
+      expect(BookSourceDirectory.isOfficialHost('singlelogin.re'), isTrue);
+      // 子域也算官方
+      expect(BookSourceDirectory.isOfficialHost('bg.z-lib.sk'), isTrue);
+      // 第三方镜像不算
+      expect(BookSourceDirectory.isOfficialHost('zlib.somewhere.top'), isFalse);
+      expect(BookSourceDirectory.isOfficialHost('example.com'), isFalse);
+    });
+
+    test('需代理不等于可用（不能拿它去开网页）', () {
+      const MirrorEntry official = MirrorEntry(
+        url: 'https://z-lib.sk/',
+        host: 'z-lib.sk',
+        status: 'PROXY',
+      );
+      expect(official.usable, isFalse, reason: '直连打不开就是打不开');
+      expect(official.needsProxy, isTrue);
+      expect(official.statusLabel, '需代理');
+      // 文案必须说清"不是站坏了"，否则用户会去白换镜像
+      expect(official.statusHint, contains('不是站挂了'));
+    });
+
+    test('三种状态互斥且文案不同', () {
+      const up = MirrorEntry(url: 'u', host: 'h', status: 'UP');
+      const proxy = MirrorEntry(url: 'u', host: 'h', status: 'PROXY');
+      const down = MirrorEntry(url: 'u', host: 'h', status: 'DOWN');
+      expect(up.usable && !up.needsProxy, isTrue);
+      expect(!proxy.usable && proxy.needsProxy, isTrue);
+      expect(!down.usable && !down.needsProxy, isTrue);
+      expect(<String>{up.statusLabel, proxy.statusLabel, down.statusLabel}.length, 3);
+    });
+  });
 }
