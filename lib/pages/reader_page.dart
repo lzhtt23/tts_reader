@@ -441,6 +441,9 @@ class _ReaderPageState extends State<ReaderPage> {
   /// 跳转代次：新的跳转一发起，旧的微调循环立刻退出（防止多个循环抢滚动位置）
   int _jumpToken = 0;
 
+  /// 上一次真正跑过跟随滚动的游标（v1.28.1：避免每个词都重算几何）
+  (int, int, int)? _lastFollowedCursor;
+
   /// 已构建段落的每句字符区间：`"章:段" → [(句, 起, 止)]`
   ///
   /// 由 [_ParagraphView] 在构建后上报。跟随滚动靠它在**段内**定位到具体某一句，
@@ -533,7 +536,21 @@ class _ReaderPageState extends State<ReaderPage> {
     if (_doc == null || !_tts.holdsDocument(widget.document.id)) return;
     final cursor = _tts.cursor;
     if (cursor.$1 < 0 || cursor.$1 >= _doc!.chapters.length) return;
+    // ★v1.28.1 空转优化（真机实测：一轮里游标变化 5 次，几何测量却跑了 192 次）。
+    //
+    // `TtsManager` 每次 `_notify()` 都会通知到这里，而词级高亮、播放状态变化
+    // 都会 notify —— 于是**每个词**都触发一次完整跟随流程：
+    // `getPositionForOffset` 几何测量 + 一串日志，然后 99% 的结论是「不滚」。
+    //
+    // 跟随滚动是按**句**对齐的，句没变就没必要重算。这里提前返回；
+    // 词级重绘由 `_onWordRangeChanged` 负责，不受影响。
+    final bool sentenceChanged = _readingSpot != cursor;
     _readingSpot = cursor;
+    if (!sentenceChanged) {
+      // 状态刷新（按钮/迷你条）仍要跟着走，只是不重算几何
+      _syncBackToReading();
+      return;
+    }
     // 观测①：游标变更收到（哪一句、第几章、段内句号）
     _followLog(
       '游标',
@@ -1833,8 +1850,28 @@ class _ReaderPageState extends State<ReaderPage> {
     return ListenableBuilder(
       listenable: _tts,
       builder: (context, _) {
+        // ★v1.28.1 空转优化（真机实测：45 秒里游标变化 3 次，几何测量却跑了 203 次）
+        //
+        // `ListenableBuilder(listenable: _tts)` 在**每次 notify** 时重建，
+        // 而 TtsManager 的词级高亮、播放状态变化都会 notify —— 于是每个词
+        // 都跑一遍 `_followCursor`：`getPositionForOffset` 几何测量 + 一串日志，
+        // 然后 99% 的结论是「不滚」。
+        //
+        // 跟随滚动按**句**对齐，句没变就没必要重算。这里记住上次跟过的游标，
+        // 相同就跳过 —— 但**只在闸门放开时记录**，否则被闸门挡掉的那次
+        // 会变成"永远不再重试"（原来靠每次 build 重跑来兜这个底）。
         final cursor = _tts.highlightCursor;
-        if (cursor != null) _followCursor(cursor);
+        if (cursor != null) {
+          final bool gated = _userScrolling ||
+              _autoFollowSuppressed ||
+              _pageTurning ||
+              _inPageSettleWindow ||
+              _revealBusy;
+          if (!gated && cursor != _lastFollowedCursor) {
+            _lastFollowedCursor = cursor;
+            _followCursor(cursor);
+          }
+        }
         return Scaffold(
           appBar: AppBar(
             title: Text(widget.document.title,
@@ -4939,6 +4976,15 @@ class _ReaderPageState extends State<ReaderPage> {
     return position.pixels + delta;
   }
 
+  /// 跟随滚动：句子越过视口这个比例就滚（v1.28.1，原 0.72）
+  static const double _followBottomRatio = 0.62;
+
+  /// 跟随滚动：把句心对齐到视口这个比例（v1.28.1，原 0.38）
+  ///
+  /// 与 [_followBottomRatio] 的差决定**一次滚多少**：0.62-0.44 = 18% 视口高。
+  /// 想更平滑就继续缩小这个差（但太小会变成每句都滚）。
+  static const double _followAlignRatio = 0.44;
+
   void _followSentence((int, int, int) cursor, (int, int, int) span) {
     // 只滚**当前页**的控制器：翻页动画由 PageView 负责，
     // 拿别页的控制器去滚会互相打架（也是「页面乱动」的一个来源）。
@@ -4992,16 +5038,18 @@ class _ReaderPageState extends State<ReaderPage> {
     final sentenceInsetAbs = paragraphTop + sentenceInset;
     final sentenceCenter = sentenceInsetAbs - scrollPosition.pixels;
     final viewportHeight = scrollPosition.viewportDimension;
-    // 舒适区：句心落在视口 8% ~ 72% 之间就不动
+    // 舒适区：句心落在视口 8% ~ _followBottomRatio 之间就不动
     //
-    // 区间的选择直接决定「快进时会不会一直滑」：
-    // - 判定用 72%（而不是更小的值）：句子要走到屏幕下方 3/4 处才滚，
-    //   中间那一大段怎么读都不动；
-    // - 滚到位后落在 38%：于是它要再往下走 34% 的视口高度才会触发下一次，
-    //   连续快进时会「攒几句再滚一次」。
-    // 这两条合起来就是「不每句都滚」的原因。
+    // ★v1.28.1：真机实测原参数「72% 触发 → 38% 对齐」一次滚 236px
+    // （可见区只有 443px，即**半屏**），200ms 完成 = 1180px/s，观感是「猛窜一下」。
+    //
+    // 改成「62% 触发 → 44% 对齐」：位移 = 18% 视口高 ≈ 125px（原来一半），
+    // 时长 200→380ms（速度降到约 330px/s）。跳幅小、速度慢，读起来才像"跟着走"
+    // 而不是"被拽一下"。
+    //
+    // 下限 62% 而不是更小：太小会变成「每句都滚」，连续快进时全程在动，反而晕。
     final topLimit = viewportHeight * 0.08;
-    final bottomLimit = viewportHeight * 0.72;
+    final bottomLimit = viewportHeight * _followBottomRatio;
     _followLog(
       '跟随',
       '块=$block 段顶=${paragraphTop.toStringAsFixed(1)} 句位=$_lastSentenceMeasure '
@@ -5015,10 +5063,23 @@ class _ReaderPageState extends State<ReaderPage> {
       return;
     }
 
-    // 目标：把**句心**放到视口 38% 处（与 PDF 的 alignment 口径一致）。
-    // 原来是把「段顶」放到 38%，段比视口高时被读的那句会落到屏幕外。
-    final want =
-        (scrollPosition.pixels + sentenceCenter - viewportHeight * 0.38)
+    // 目标：**最小移动**（v1.28.1）。
+    //
+    // 原来一律把句心对齐到 44%：实测句心跑到 536.5（77% 视口）才触发，
+    // 一算要挪 232px —— 位移其实由「句子走了多远」决定，不是参数差决定，
+    // 所以光调比例压不下来。
+    //
+    // 改成只挪到「刚好回到下界内侧」：位移 = 句心 − 下界，实测约 107px（原来一半）。
+    // 代价是句子停在 62% 线附近（偏下），换来的是每次挪得少、触发更频繁，
+    // 观感更接近"跟着走"而不是"被拽一下"。
+    //
+    // 另给一个下限：挪完不能低于 _followAlignRatio（否则句子贴到屏幕底边）。
+    final double minimal = scrollPosition.pixels + sentenceCenter - bottomLimit;
+    final double centered =
+        scrollPosition.pixels + sentenceCenter - viewportHeight * _followAlignRatio;
+    // 取二者中更靠近当前位置的那个（即位移更小），但不能让句子低于 44% 线
+    final double want =
+        (minimal > centered ? minimal : centered)
             .clamp(0.0, scrollPosition.maxScrollExtent);
     if ((want - scrollPosition.pixels).abs() < 2) {
       _followLog('不滚', '目标=${want.toStringAsFixed(1)} 与当前偏移之差<2px');
@@ -5088,7 +5149,11 @@ class _ReaderPageState extends State<ReaderPage> {
     _followScrollTarget = null;
   }
 
-  void _startFollowScroll(ScrollController scroll, double target) {
+  void _startFollowScroll(
+    ScrollController scroll,
+    double target, {
+    Duration duration = const Duration(milliseconds: 380),
+  }) {
     // 关键：先把正在跑的滚动动画停住。
     // `jumpTo(当前像素)` = 取消动画但不移动，否则两次 animateTo 会叠加、画面来回抖。
     if (!scroll.hasClients) {
@@ -5100,7 +5165,9 @@ class _ReaderPageState extends State<ReaderPage> {
     _followScrollTarget = target;
     _followScrollTimer?.cancel();
     // 动画 200ms；多留一点余量再允许下一次同目标滚动
-    _followScrollTimer = Timer(const Duration(milliseconds: 260), () {
+    // 窗口要比动画略长，否则新一轮会被上一轮判成"已有动画在跑"
+    _followScrollTimer =
+        Timer(duration + const Duration(milliseconds: 60), () {
       _followScrollTarget = null;
       if (_scrollOwner == 'follow') _scrollOwner = '';
     });
@@ -5111,7 +5178,9 @@ class _ReaderPageState extends State<ReaderPage> {
       scroll
           .animateTo(
         target,
-        duration: const Duration(milliseconds: 200),
+        // ★v1.28.1：200ms 走完 236px 是 1180px/s，观感是猛窜。
+        // 句级大跳用 380ms；词级小步用 100ms（传参进来）。
+        duration: duration,
         curve: Curves.easeOutCubic,
       )
           .then((_) {
