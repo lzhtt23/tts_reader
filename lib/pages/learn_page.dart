@@ -50,6 +50,9 @@ class LearnPage extends StatefulWidget {
 }
 
 class _LearnPageState extends State<LearnPage> {
+  /// 输入框空着、又从长按进来时自动填的问句
+  static const String _autoFillQuestion = '这句话怎么理解？';
+
   final TextEditingController _input = TextEditingController();
 
   bool _asking = false;
@@ -91,9 +94,26 @@ class _LearnPageState extends State<LearnPage> {
     );
   }
 
+  /// 取这次要问的问题
+  ///
+  /// 输入框空着时：如果是从长按进来的（有选中句），默认问"这句怎么理解" ——
+  /// 用户长按一句点「问 AI」，本来就是这个意图，让他再打一遍字是浪费。
+  String? _resolveQuestion() {
+    final String typed = _input.text.trim();
+    if (typed.isNotEmpty) return typed;
+    final String? quote = widget.quote?.trim();
+    if (quote != null && quote.isNotEmpty) {
+      _input.text = _autoFillQuestion;
+      return _autoFillQuestion;
+    }
+    setState(() => _error = '先输入一个问题');
+    return null;
+  }
+
   Future<void> _ask() async {
-    final String q = _input.text.trim();
-    if (q.isEmpty) return;
+    final String? resolved = _resolveQuestion();
+    if (resolved == null) return;
+    final String q = resolved;
     final DeepSeekBackend? backend = _backend();
     if (backend == null) {
       setState(() {
@@ -148,9 +168,24 @@ class _LearnPageState extends State<LearnPage> {
   }
 
   /// 没有 key 时的兜底：把本地检索结果摆出来（v1.26.0 的能力）
+  /// 只在书里找：检索词优先用**选中的原文**
+  ///
+  /// 自动填充的"这句话怎么理解？"是给人看的问句，拿去检索必然找不到
+  /// （真机验证过：搜出一句"书里没有这句话怎么理解？"）。而选中句本身就是原文，
+  /// 搜它才有意义——能看出这句话在全书写了几次。
   Future<void> _searchOnly() async {
-    final String q = _input.text.trim();
-    if (q.isEmpty) return;
+    final String typed = _input.text.trim();
+    final String? quote = widget.quote?.trim();
+    final bool typedIsAutoFill = typed.isEmpty || typed == _autoFillQuestion;
+    final String q;
+    if (typedIsAutoFill && quote != null && quote.isNotEmpty) {
+      q = quote;
+    } else if (typed.isNotEmpty) {
+      q = typed;
+    } else {
+      setState(() => _error = '先输入要查的词');
+      return;
+    }
     final List<SearchHit> hits =
         BookSearch.inDocument(widget.document, q, limit: 30);
     if (!mounted) return;
