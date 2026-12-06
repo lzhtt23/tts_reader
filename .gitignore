@@ -46,3 +46,4 @@ probe/
 devall.txt
 viewer.txt
 *.log
+learn_bridge.env

@@ -385,6 +385,107 @@ class DeepSeekBackend implements LearnBackend {
   }
 }
 
+/// 局域网桥后端（v1.28.0）
+///
+/// 与 [DeepSeekBackend] **共用同一个 LearnAnswer schema 与同一个渲染器**，
+/// 差别全在电脑那一侧：
+/// - 完整 SKILL.md（约 21K 字，手机版只有 12K 精简版）→ 能引《九评》这类
+///   手机版不会想到的一手文献，争议点也给得更全
+/// - 书目探查（zhmarx 标题索引 + BookOrbit）→ 能说"你手边有没有这本书"
+///
+/// 桥不可达时抛 [LearnException]，由界面决定降级到云端还是只检索。
+class LanBackend implements LearnBackend {
+  LanBackend({
+    required this.baseUrl,
+    this.timeout = const Duration(seconds: 120),
+  });
+
+  /// 形如 `http://192.168.10.18:8770`
+  final String baseUrl;
+  final Duration timeout;
+
+  @override
+  String get id => 'lan';
+
+  @override
+  String get label => '电脑 · 全库检索';
+
+  Uri get _askUri =>
+      Uri.parse('${baseUrl.replaceAll(RegExp(r'/+$'), '')}/learn/ask');
+
+  @override
+  Future<LearnAnswer> ask(LearnRequest request) async {
+    final HttpClient client = HttpClient()..connectionTimeout = timeout;
+    try {
+      final HttpClientRequest req =
+          await client.postUrl(_askUri).timeout(timeout);
+      req.headers.contentType = ContentType.json;
+      req.write(jsonEncode(<String, Object?>{
+        'question': request.question,
+        'bookTitle': request.bookTitle,
+        'chapter': request.chapter,
+        'paragraph': request.paragraph,
+        'quote': request.quote,
+        'context': request.context,
+        // 手机把本地检索结果一起发过去：桥有 skill 但没有这台手机上的书
+        'evidence': LearnEvidence.build(request),
+        'history': <Map<String, String>>[
+          for (final ({String q, String a}) h in request.history.take(3))
+            <String, String>{'q': h.q, 'a': h.a},
+        ],
+      }));
+      final HttpClientResponse res = await req.close().timeout(timeout);
+      final String body =
+          await res.transform(utf8.decoder).join().timeout(timeout);
+      if (res.statusCode != 200) {
+        throw LearnException('电脑桥返回 HTTP ${res.statusCode}');
+      }
+      final Object? decoded = jsonDecode(body);
+      if (decoded is! Map) throw LearnException('电脑桥返回格式不对');
+      if (decoded['ok'] != true) {
+        final String msg = decoded['message'] is String
+            ? decoded['message'] as String
+            : '电脑桥没给出原因';
+        // 桥没配 key 是"可以降级到云端"的情况，别让用户以为出故障
+        throw LearnException(msg, retryable: false);
+      }
+      final Object? answer = decoded['answer'];
+      if (answer is! Map<String, dynamic>) {
+        throw LearnException('电脑桥没有返回 answer');
+      }
+      final LearnAnswer parsed = LearnAnswer.fromJson(answer);
+      CrashLog.mark('答疑[电脑] intent=${parsed.intent} '
+          'gap=${parsed.gap} 引用数=${parsed.citations.length}');
+      return parsed;
+    } on SocketException catch (e) {
+      throw LearnException('连不上电脑（${e.message}）：确认同一 WiFi、桥已启动');
+    } on TimeoutException {
+      throw LearnException('电脑桥超时（模型可能正忙）');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// 健康检查：界面用它决定走桥还是走云端
+  Future<bool> ping() async {
+    final HttpClient client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 3);
+    try {
+      final Uri uri =
+          Uri.parse('${baseUrl.replaceAll(RegExp(r'/+$'), '')}/learn/health');
+      final HttpClientRequest req =
+          await client.getUrl(uri).timeout(const Duration(seconds: 3));
+      final HttpClientResponse res =
+          await req.close().timeout(const Duration(seconds: 3));
+      return res.statusCode == 200;
+    } catch (_) {
+      return false;
+    } finally {
+      client.close(force: true);
+    }
+  }
+}
+
 /// 本地证据拼装（v1.27.0）
 ///
 /// 这是让 A 从"凭记忆说"变成"看着原文说"的关键一步：

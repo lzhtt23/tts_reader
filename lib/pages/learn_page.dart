@@ -79,7 +79,7 @@ class _LearnPageState extends State<LearnPage> {
 
   String get _bookTitle => widget.documentModel?.title ?? '当前这本书';
 
-  DeepSeekBackend? _backend() {
+  DeepSeekBackend? _cloudBackend() {
     final Map<String, Object?> cfg = StorageService.instance.learnConfig;
     final String key = cfg['apiKey'] is String ? cfg['apiKey'] as String : '';
     if (key.trim().isEmpty) return null;
@@ -92,6 +92,15 @@ class _LearnPageState extends State<LearnPage> {
           ? cfg['model'] as String
           : 'deepseek-chat',
     );
+  }
+
+  /// 电脑桥（配了地址才有）
+  LanBackend? _lanBackend() {
+    final Map<String, Object?> cfg = StorageService.instance.learnConfig;
+    final String url =
+        cfg['bridgeUrl'] is String ? (cfg['bridgeUrl'] as String).trim() : '';
+    if (url.isEmpty) return null;
+    return LanBackend(baseUrl: url);
   }
 
   /// 取这次要问的问题
@@ -114,8 +123,9 @@ class _LearnPageState extends State<LearnPage> {
     final String? resolved = _resolveQuestion();
     if (resolved == null) return;
     final String q = resolved;
-    final DeepSeekBackend? backend = _backend();
-    if (backend == null) {
+    final LanBackend? lan = _lanBackend();
+    final DeepSeekBackend? cloud = _cloudBackend();
+    if (lan == null && cloud == null) {
       setState(() {
         _error = '还没填 API key。设置 → 答疑 里填一个（本机保存），'
             '或者先用下面的「只在书里找」。';
@@ -127,8 +137,23 @@ class _LearnPageState extends State<LearnPage> {
       _error = null;
       _asked = q;
     });
+    // 降级链：电脑桥（在家，带完整 skill）→ 云端（户外）→ 都没有就只检索
+    LearnBackend? backend = cloud;
+    String? lanNote;
+    if (lan != null && await lan.ping()) {
+      backend = lan;
+    } else if (lan != null) {
+      lanNote = '电脑没连上，这次用云端（这个回答没有完整 skill 支撑）';
+    }
+    if (backend == null) {
+      setState(() {
+        _asking = false;
+        _error = '电脑没连上，也没填云端 key';
+      });
+      return;
+    }
     try {
-      final LearnAnswer answer = await backend.ask(LearnRequest(
+      final LearnRequest request = LearnRequest(
         question: q,
         bookTitle: _bookTitle,
         chapter: widget.chapter,
@@ -137,7 +162,20 @@ class _LearnPageState extends State<LearnPage> {
         context: widget.context,
         document: widget.document,
         history: List<({String q, String a})>.from(_history),
-      ));
+      );
+      LearnAnswer answer;
+      try {
+        answer = await backend.ask(request);
+      } on LearnException catch (e) {
+        // 桥半路断了（比如 WiFi 掉了）：还能退到云端就退
+        if (backend is LanBackend && cloud != null && e.retryable) {
+          lanNote = '电脑桥断了（${e.message}），这次用云端';
+          backend = cloud;
+          answer = await cloud.ask(request);
+        } else {
+          rethrow;
+        }
+      }
       if (!mounted) return;
       setState(() {
         _asking = false;
@@ -151,7 +189,11 @@ class _LearnPageState extends State<LearnPage> {
         answer.intent,
       ].where((String s) => s.isNotEmpty).join(' / ');
       _history.add((q: q, a: brief));
-      CrashLog.mark('答疑[完成] intent=${answer.intent} gap=${answer.gap}');
+      if (lanNote != null) {
+        setState(() => _error = lanNote);
+      }
+      CrashLog.mark('答疑[完成] intent=${answer.intent} gap=${answer.gap} '
+          '来源=${backend.id}');
     } on LearnException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -341,6 +383,7 @@ class _LearnSettingsPageState extends State<LearnSettingsPage> {
   late final TextEditingController _key = TextEditingController();
   late final TextEditingController _base = TextEditingController();
   late final TextEditingController _model = TextEditingController();
+  late final TextEditingController _bridge = TextEditingController();
   bool _loaded = false;
 
   @override
@@ -354,6 +397,7 @@ class _LearnSettingsPageState extends State<LearnSettingsPage> {
     _model.text = cfg['model'] is String && (cfg['model'] as String).isNotEmpty
         ? cfg['model'] as String
         : 'deepseek-chat';
+    _bridge.text = cfg['bridgeUrl'] is String ? cfg['bridgeUrl'] as String : '';
     _loaded = true;
   }
 
@@ -362,6 +406,7 @@ class _LearnSettingsPageState extends State<LearnSettingsPage> {
     _key.dispose();
     _base.dispose();
     _model.dispose();
+    _bridge.dispose();
     super.dispose();
   }
 
@@ -370,6 +415,7 @@ class _LearnSettingsPageState extends State<LearnSettingsPage> {
       'apiKey': _key.text.trim(),
       'baseUrl': _base.text.trim(),
       'model': _model.text.trim(),
+      'bridgeUrl': _bridge.text.trim(),
     });
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -422,6 +468,22 @@ class _LearnSettingsPageState extends State<LearnSettingsPage> {
               border: OutlineInputBorder(),
               isDense: true,
             ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _bridge,
+            decoration: const InputDecoration(
+              labelText: '电脑桥地址（选填）',
+              hintText: 'http://192.168.10.18:8770',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '填了就在家用电脑（读完整 skill、能查书库），连不上自动退回云端；'
+            '留空则始终走云端。电脑上运行：node tool/learn_bridge.js',
+            style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
           ),
           const SizedBox(height: 12),
           if (_loaded)
