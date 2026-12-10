@@ -62,12 +62,12 @@ void main() {
     testWidgets('六个分组标题都在', (WidgetTester tester) async {
       await pumpSettings(tester);
       for (final (String id, String title) in <(String, String)>[
-        ('appearance', '外观'),
-        ('reading', '阅读与排版'),
+        ('appearance', '外观与图标'),
+        ('reading', '阅读排版'),
         ('speech', '朗读与语音'),
-        ('background', '后台与省电'),
-        ('network', '网络与来源'),
-        ('data', '数据与诊断'),
+        ('background', '定时与后台'),
+        ('network', '下载与书源'),
+        ('data', '备份与诊断'),
       ]) {
         final Finder header = find.byKey(ValueKey<String>('settings-group-$id'));
         // 分组标题在长列表里，逐个滚到可见
@@ -78,7 +78,7 @@ void main() {
       }
     });
 
-    testWidgets('收起「数据与诊断」后，里面的备份卡不再显示；再点恢复',
+    testWidgets('收起「备份与诊断」后，里面的备份卡不再显示；再点恢复',
         (WidgetTester tester) async {
       await pumpSettings(tester);
 

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../models/document.dart';
 import '../services/reading_stats.dart';
 import '../services/storage_service.dart';
+import 'learn_page.dart';
 import 'settings_page.dart';
 
 /// 「我的」页（v1.29.2）
@@ -84,20 +85,37 @@ class _MinePageState extends State<MinePage> {
               const SizedBox(height: 16),
               _heatCard(scheme),
             ],
-            _group(scheme, '通用', <Widget>[
-              _entry(scheme, Icons.palette_outlined, '通用', 'appearance'),
-              _entry(scheme, Icons.format_size, '字体', 'reading'),
-              _entry(scheme, Icons.cloud_outlined, '同步', 'network'),
+            // 入口名 = 那一组里实际有什么（v1.29.4，与 SettingsPage.groupTitles 一致）
+            _group(scheme, '阅读', <Widget>[
+              _entry(scheme, Icons.palette_outlined, '外观与图标',
+                  SettingsPage.groupTitles['appearance']!,
+                  groupId: 'appearance',
+                  hint: '主题 · 背景图 · 应用图标'),
+              _entry(scheme, Icons.format_size, '阅读排版',
+                  SettingsPage.groupTitles['reading']!,
+                  groupId: 'reading',
+                  hint: '字号 · 行距 · 字体 · 阅读底色'),
+              _entry(scheme, Icons.volume_up_outlined, '朗读与语音',
+                  SettingsPage.groupTitles['speech']!,
+                  groupId: 'speech',
+                  hint: '引擎 · 语音 · 语速 · 打断'),
             ]),
-            _group(scheme, '存储', <Widget>[
-              _entry(scheme, Icons.delete_outline, '清除缓存', 'data'),
+            _group(scheme, '下载与存储', <Widget>[
+              _entry(scheme, Icons.download_outlined, '下载与书源',
+                  SettingsPage.groupTitles['network']!,
+                  groupId: 'network',
+                  hint: '保存位置 · 书源 · 默认首页'),
+              _entry(scheme, Icons.storage_outlined, '备份与诊断',
+                  SettingsPage.groupTitles['data']!,
+                  groupId: 'data',
+                  hint: '备份恢复 · 诊断日志'),
             ]),
-            _group(scheme, '技能', <Widget>[
-              _entry(scheme, Icons.dns_outlined, 'AI 配置', 'speech'),
-              _entry(scheme, Icons.volume_up_outlined, '语音朗读', 'speech'),
-              _entry(scheme, Icons.translate, '翻译', 'network'),
-              _entry(scheme, Icons.extension_outlined, '技能管理', 'data'),
-              _entry(scheme, Icons.memory_outlined, '向量模型', 'data'),
+            _group(scheme, 'AI', <Widget>[
+              // 真正的 AI 模型配置（DeepSeek key / 模型 / 电脑桥地址）
+              _entry(scheme, Icons.smart_toy_outlined, 'AI 模型', 'AI 模型配置',
+                  page: const LearnSettingsPage(),
+                  hint: 'DeepSeek key · 模型 · 电脑桥',
+                  trailingHint: '答疑用'),
             ]),
           ],
         ),
@@ -460,33 +478,62 @@ class _MinePageState extends State<MinePage> {
     );
   }
 
+  /// 一个入口
+  ///
+  /// 两种目标：
+  /// - [groupId]：设置页里的某一组（子页只显示那一组）
+  /// - [page]：直接给的完整页面（AI 模型配置不在设置页里，它有自己的页面）
   Widget _entry(
     ColorScheme scheme,
     IconData icon,
     String label,
-    String groupId,
-  ) {
+    String title, {
+    String? groupId,
+    Widget? page,
+    String? hint,
+    String? trailingHint,
+  }) {
+    final target = page ??
+        SettingsPage(onlyGroupId: groupId, onOpenUrl: widget.onOpenUrl);
     return InkWell(
-      // onlyGroupId：只显示这一组（不是把别的组收起）——
-      // 收起时点进去还看得见一排分组标题，观感就是"没变"
-      onTap: () => _push(SettingsPage(
-        onlyGroupId: groupId,
-        onOpenUrl: widget.onOpenUrl,
-      )),
+      onTap: () => _push(target),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
         child: Row(
           children: <Widget>[
             Icon(icon, size: 21, color: scheme.onSurfaceVariant),
             const SizedBox(width: 16),
             Expanded(
-              child: Text(label,
-                  style: TextStyle(color: scheme.onSurface, fontSize: 16)),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(label,
+                      style: TextStyle(color: scheme.onSurface, fontSize: 16)),
+                  if (hint != null) ...<Widget>[
+                    const SizedBox(height: 2),
+                    Text(hint,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: scheme.onSurfaceVariant,
+                          fontSize: 11.5,
+                        )),
+                  ],
+                ],
+              ),
             ),
+            if (trailingHint != null)
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: Text(trailingHint,
+                    style: TextStyle(
+                        color: scheme.onSurfaceVariant, fontSize: 11.5)),
+              ),
             Icon(Icons.chevron_right, size: 20, color: scheme.onSurfaceVariant),
           ],
         ),
       ),
     );
   }
+
 }

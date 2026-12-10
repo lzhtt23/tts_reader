@@ -50,14 +50,18 @@ class SettingsPage extends StatefulWidget {
   /// 现在改成真正的一层子页：只渲染该组的卡片，并自带 AppBar（可返回）。
   final String? onlyGroupId;
 
-  /// 分组 id → 中文标题（只显示模式下用作 AppBar 标题）
+  /// 分组 id → 中文标题（子页 AppBar 标题 + 完整页分组标题）
+  ///
+  /// v1.29.4：标题**按这一组里实际有什么**命名，不再用"网络与来源"这类
+  /// 笼统说法 —— 那一组里是保存位置、书源、默认首页，跟"网络"没关系，
+  /// 用户对着标题猜不到里面有什么。
   static const Map<String, String> groupTitles = <String, String>{
-    'appearance': '外观',
-    'reading': '阅读与排版',
-    'speech': '朗读与语音',
-    'background': '后台与省电',
-    'network': '网络与来源',
-    'data': '数据与诊断',
+    'appearance': '外观与图标', // 主题 / 动态取色 / 背景图 / 应用图标
+    'reading': '阅读排版', // 字号行距 / 字体 / 阅读底色 / 翻页交互
+    'speech': '朗读与语音', // 引擎 / 语音 / 语速 / 打断与耳机键
+    'background': '定时与后台', // 定时停止 / 连续朗读 / 保持前台
+    'network': '下载与书源', // 保存位置 / 书源 / 默认首页
+    'data': '备份与诊断', // 备份恢复 / 朗读诊断 / 诊断日志
   };
 
   /// 「项目主页」这类外链的打开方式（由 [HomePage] 注入：切到浏览器 Tab 再打开）

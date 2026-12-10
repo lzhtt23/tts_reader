@@ -429,7 +429,8 @@ class _LearnSettingsPageState extends State<LearnSettingsPage> {
     final ThemeData theme = Theme.of(context);
     final ColorScheme scheme = theme.colorScheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('答疑设置')),
+      // 标题与「我的」页入口同名，避免"点 AI 模型进来看到答疑设置"
+      appBar: AppBar(title: const Text('AI 模型')),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
         children: <Widget>[
