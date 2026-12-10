@@ -1073,7 +1073,7 @@ class _BrowserPageState extends State<BrowserPage> {
                     ],
                   ),
                 ),
-                Icon(Icons.chevron_right, color: Colors.white, size: 20),
+                const Icon(Icons.chevron_right, color: Colors.white, size: 20),
               ],
             ),
           ),

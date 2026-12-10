@@ -46,13 +46,13 @@ void main() {
     expect(find.text('文档库'), findsWidgets);
     expect(find.text('发现'), findsWidgets);
     expect(find.text('浏览器'), findsWidgets);
-    expect(find.text('设置'), findsWidgets);
+    expect(find.text('我的'), findsWidgets);
 
     // 顺序：文档库 → 发现 → 浏览器 → 设置
     final double libraryX = tester.getCenter(find.text('文档库').last).dx;
     final double discoverX = tester.getCenter(find.text('发现').last).dx;
     final double browserX = tester.getCenter(find.text('浏览器').last).dx;
-    final double settingsX = tester.getCenter(find.text('设置').last).dx;
+    final double settingsX = tester.getCenter(find.text('我的').last).dx;
     expect(libraryX, lessThan(discoverX), reason: '发现应当在文档库之后');
     expect(discoverX, lessThan(browserX), reason: '发现应当在浏览器之前');
     expect(browserX, lessThan(settingsX), reason: '设置在最后');

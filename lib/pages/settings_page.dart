@@ -31,7 +31,18 @@ import 'text_rules_page.dart';
 
 /// 设置页：外观、朗读引擎、云端配置、语音、语速与音调
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key, this.onOpenUrl});
+  const SettingsPage({
+    super.key,
+    this.onOpenUrl,
+    this.initialGroupId,
+  });
+
+  /// 只展开这一组、其余收起（v1.29.0）
+  ///
+  /// 「我的」页的每个入口都指向一个具体分组（字体 → reading，同步 → network…）。
+  /// 带着 id 进来时把别的组收起，等于"直达"——否则还是要在一屏二十张卡里找。
+  /// 传 null 时行为不变（全部展开，对老用户零变化）。
+  final String? initialGroupId;
 
   /// 「项目主页」这类外链的打开方式（由 [HomePage] 注入：切到浏览器 Tab 再打开）
   ///
@@ -143,6 +154,21 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void initState() {
     super.initState();
+    // 带着分组 id 进来（从「我的」页）：把其它组收起，等于直达该组
+    final String? focus = widget.initialGroupId;
+    if (focus != null) {
+      const List<String> all = <String>[
+        'appearance', 'reading', 'speech', 'background', 'network', 'data',
+      ];
+      // 延到首帧之后：此刻 StorageService 的折叠集合还没被读进 listenable
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        for (final String g in all) {
+          await StorageService.instance
+              .setSettingGroupCollapsed(g, g != focus);
+        }
+      });
+    }
     unawaited(_loadDownloadPath());
   }
 

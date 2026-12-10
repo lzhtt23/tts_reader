@@ -20,6 +20,7 @@ import '../models/reader_style.dart';
 import '../models/structured_document.dart';
 import '../services/auto_sleep.dart';
 import '../services/crash_log.dart';
+import '../services/reading_stats.dart';
 import '../services/document_cache.dart';
 import '../services/document_service.dart';
 import '../services/paragraph_reflow.dart';
@@ -550,6 +551,16 @@ class _ReaderPageState extends State<ReaderPage> {
       _syncBackToReading();
       return;
     }
+    // 阅读统计（v1.29.0）：「我的」页要总时长/字数/连续天数/热力图。
+    // 在**句子推进**时记账：既知道过了多久，也知道读了多少字，比定时器准。
+    // 只在真正朗读时记 —— 单纯翻页不算阅读。
+    if (_tts.playing) {
+      final sentences = _doc!.chapters[cursor.$1].paragraphs[cursor.$2].sentences;
+      final int chars =
+          cursor.$3 < sentences.length ? sentences[cursor.$3].text.length : 0;
+      unawaited(ReadingStats.instance
+          .noteAdvance(at: DateTime.now(), chars: chars));
+    }
     // 观测①：游标变更收到（哪一句、第几章、段内句号）
     _followLog(
       '游标',
@@ -565,6 +576,8 @@ class _ReaderPageState extends State<ReaderPage> {
   void dispose() {
     AutoSleepController.instance.notice.removeListener(_showAutoSleepNotice);
     StorageService.instance.readerStyle.removeListener(_onStyleChanged);
+    // 离开阅读页：停掉统计的"上次时间"，免得下次回来把间隔算成阅读时长
+    ReadingStats.instance.pauseClock();
     _pdf.removeListener(_onPdfControllerChanged);
     _tts.removeListener(_onCursorMoved);
     _tts.wordHighlight.removeListener(_onWordRangeChanged);

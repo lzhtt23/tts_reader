@@ -37,7 +37,7 @@ void main() {
     await bootPhone(tester);
     expect(find.byType(DiscoverPage), findsNothing);
 
-    await tester.tap(find.text('设置').last);
+    await tester.tap(find.text('我的').last);
     await tester.pumpAndSettle();
 
     expect(

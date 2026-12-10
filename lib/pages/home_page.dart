@@ -28,7 +28,7 @@ import '../widgets/reading_control_bar.dart';
 import 'browser_page.dart';
 import 'discover_page.dart';
 import 'legado_read_page.dart';
-import 'settings_page.dart';
+import 'mine_page.dart';
 import 'speak_now_page.dart';
 
 /// 文档库排序方式（T2S 的「最近」列表）
@@ -610,7 +610,12 @@ class _HomePageState extends State<HomePage> {
         else
           const SizedBox.shrink(),
         if (_visited.contains(_kSettings))
-          SettingsPage(onOpenUrl: _openInBrowser)
+          // v1.29.0：这一格从「设置」改成「我的」——
+          // 上面是阅读统计，下面才是设置入口（按参考图分组收纳）
+          MinePage(
+            onOpenDocuments: () => _selectTab(_kLibrary),
+            onOpenUrl: _openInBrowser,
+          )
         else
           const SizedBox.shrink(),
       ],
@@ -657,9 +662,9 @@ class _HomePageState extends State<HomePage> {
           label: Text('浏览器'),
         ),
         NavigationRailDestination(
-          icon: Icon(Icons.settings_outlined),
-          selectedIcon: Icon(Icons.settings),
-          label: Text('设置'),
+          icon: Icon(Icons.person_outline),
+          selectedIcon: Icon(Icons.person),
+          label: Text('我的'),
         ),
       ],
     );
@@ -672,7 +677,7 @@ class _HomePageState extends State<HomePage> {
           _kLibrary => '文档库',
           _kDiscover => '发现',
           _kBrowser => '浏览器',
-          _ => '设置',
+          _ => '我的',
         }),
         actions: <Widget>[
           if (_index == _kLibrary) ...<Widget>[
@@ -811,9 +816,9 @@ class _HomePageState extends State<HomePage> {
                   label: '浏览器',
                 ),
                 NavigationDestination(
-                  icon: Icon(Icons.settings_outlined),
-                  selectedIcon: Icon(Icons.settings),
-                  label: '设置',
+                  icon: Icon(Icons.person_outline),
+                  selectedIcon: Icon(Icons.person),
+                  label: '我的',
                 ),
               ],
             ),
@@ -842,7 +847,7 @@ class _HomePageState extends State<HomePage> {
     _kLibrary => '文档库',
     _kDiscover => '发现',
     _kBrowser => '浏览器',
-    _kSettings => '设置',
+    _kSettings => '我的',
     _ => '未知$index',
   };
 

@@ -11,6 +11,7 @@ import 'package:tts_reader/models/document.dart';
 import 'package:tts_reader/models/structured_document.dart';
 import 'package:tts_reader/pages/home_page.dart';
 import 'package:tts_reader/pages/reader_page.dart';
+import 'package:tts_reader/pages/mine_page.dart';
 import 'package:tts_reader/pages/settings_page.dart';
 import 'package:tts_reader/services/storage_service.dart';
 import 'package:tts_reader/tts/tts_manager.dart';
@@ -68,7 +69,7 @@ void main() {
     expect(find.byType(NavigationBar), findsOneWidget);
     expect(find.text('文档库'), findsWidgets);
     expect(find.text('浏览器'), findsOneWidget);
-    expect(find.text('设置'), findsOneWidget);
+    expect(find.text('我的'), findsOneWidget);
 
     // 文档卡片：类型 + 进度
     expect(find.text('示例文档'), findsOneWidget);
@@ -104,11 +105,14 @@ void main() {
     expect(find.byType(SliverGrid), findsOneWidget);
     expect(find.text('示例文档'), findsOneWidget);
 
-    // 侧边栏切到设置：懒加载仍然成立
-    await tester.tap(find.text('设置').last);
+    // 侧边栏切到「我的」：懒加载仍然成立
+    //
+    // v1.29.0：这一格从 SettingsPage 换成了 MinePage（统计在上、设置入口在下），
+    // 所以断言改成 MinePage；SettingsPage 要再点进去才出现。
+    await tester.tap(find.text('我的').last);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
-    expect(find.byType(SettingsPage), findsOneWidget);
+    expect(find.byType(MinePage), findsOneWidget);
   });
 
   testWidgets('阅读页：后台 isolate 解析后渲染正文，目录可按页跳转', (tester) async {
