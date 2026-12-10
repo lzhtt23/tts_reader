@@ -7,15 +7,14 @@ import '../services/reading_stats.dart';
 import '../services/storage_service.dart';
 import 'settings_page.dart';
 
-/// 「我的」页（v1.29.0）
+/// 「我的」页（v1.29.2）
 ///
-/// 按用户给的参考图重排：顶部四张统计卡 → 阅读活动热力图 → 分组入口列表。
+/// 版式照参考图：顶部四张统计卡 → 阅读活动热力图 → 分组入口列表。
+/// **配色跟应用主题走**（参考图是深色，那是参考机开了深色模式；
+/// 本 app 有自己的亮/暗主题，页面不该比别处更黑）。
 ///
-/// 与旧设置页的关系：**不是推翻**。原来的设置项一个没少，只是从"一屏二十张卡"
-/// 改成"分组入口 + 二级页"，主入口按参考图收敛成三组：
-///   通用（通用 / 字体 / 同步）· 存储（清除缓存）· 技能（AI / 朗读 / 翻译 / 工具）
-///
-/// 每一项点进去都是原设置页里对应的那一张卡（复用，不重写）。
+/// 与旧设置页的关系：不是推翻。设置项一个没少，只是从"一屏二十张卡"
+/// 改成"分组入口 → 二级页"，点进去用 `initialGroupId` 只展开那一组。
 class MinePage extends StatefulWidget {
   const MinePage({super.key, this.onOpenDocuments, this.onOpenUrl});
 
@@ -60,42 +59,45 @@ class _MinePageState extends State<MinePage> {
 
   @override
   Widget build(BuildContext context) {
-    final ThemeData theme = Theme.of(context);
-    final ColorScheme scheme = theme.colorScheme;
-    // 背景与卡片色都取自主题（v1.29.0）：
-    // 参考图是深色，但本 app 支持亮/暗两套 —— 写死深色在亮色主题下会显脏，
-    // 而且和顶栏（AppBar）撞色。用 surfaceContainer 系列，两套都正常。
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     return Scaffold(
+      // 页面底用主题的 surface（与文档库、发现页一致）
+      backgroundColor: scheme.surface,
       body: SafeArea(
+        top: false,
         bottom: false,
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
           children: <Widget>[
             if (_loading)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 40),
-                child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 60),
+                child: Center(
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: scheme.primary,
+                  ),
+                ),
               )
             else ...<Widget>[
-              _statGrid(theme, scheme),
-              const SizedBox(height: 14),
-              _heatCard(theme, scheme),
+              _statGrid(scheme),
+              const SizedBox(height: 16),
+              _heatCard(scheme),
             ],
-            const SizedBox(height: 8),
-            _group(theme, '通用', <Widget>[
-              _entry(theme, scheme, Icons.palette_outlined, '通用', 'appearance'),
-              _entry(theme, scheme, Icons.format_size, '字体', 'reading'),
-              _entry(theme, scheme, Icons.cloud_outlined, '同步', 'network'),
+            _group(scheme, '通用', <Widget>[
+              _entry(scheme, Icons.palette_outlined, '通用', 'appearance'),
+              _entry(scheme, Icons.format_size, '字体', 'reading'),
+              _entry(scheme, Icons.cloud_outlined, '同步', 'network'),
             ]),
-            _group(theme, '存储', <Widget>[
-              _entry(theme, scheme, Icons.delete_outline, '清除缓存', 'data'),
+            _group(scheme, '存储', <Widget>[
+              _entry(scheme, Icons.delete_outline, '清除缓存', 'data'),
             ]),
-            _group(theme, '技能', <Widget>[
-              _entry(theme, scheme, Icons.dns_outlined, 'AI 配置', 'speech'),
-              _entry(theme, scheme, Icons.volume_up_outlined, '语音朗读', 'speech'),
-              _entry(theme, scheme, Icons.translate, '翻译', 'network'),
-              _entry(theme, scheme, Icons.extension_outlined, '技能管理', 'data'),
-              _entry(theme, scheme, Icons.memory_outlined, '向量模型', 'data'),
+            _group(scheme, '技能', <Widget>[
+              _entry(scheme, Icons.dns_outlined, 'AI 配置', 'speech'),
+              _entry(scheme, Icons.volume_up_outlined, '语音朗读', 'speech'),
+              _entry(scheme, Icons.translate, '翻译', 'network'),
+              _entry(scheme, Icons.extension_outlined, '技能管理', 'data'),
+              _entry(scheme, Icons.memory_outlined, '向量模型', 'data'),
             ]),
           ],
         ),
@@ -110,7 +112,8 @@ class _MinePageState extends State<MinePage> {
     if (mounted) unawaited(_load());
   }
 
-  Widget _statGrid(ThemeData theme, ColorScheme scheme) {
+  // ── 统计卡 ────────────────────────────────────────────────────────────
+  Widget _statGrid(ColorScheme scheme) {
     Widget card({
       required IconData icon,
       required String label,
@@ -120,27 +123,30 @@ class _MinePageState extends State<MinePage> {
     }) {
       return Expanded(
         child: Material(
-          color: scheme.surfaceContainerHighest.withOpacity(0.55),
-          borderRadius: BorderRadius.circular(14),
+          // 卡片用 surfaceContainer：比页面底深半档，亮暗两套都分得清。
+          // 第一版错在 surfaceContainerHighest + 半透明，糊成一片像没上色。
+          color: scheme.surfaceContainer,
+          borderRadius: BorderRadius.circular(16),
           child: InkWell(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(16),
             onTap: onTap,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 13, 14, 15),
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Row(
                     children: <Widget>[
-                      Icon(icon, size: 16, color: scheme.onSurfaceVariant),
-                      const SizedBox(width: 6),
+                      Icon(icon, size: 17, color: scheme.onSurfaceVariant),
+                      const SizedBox(width: 7),
                       Text(label,
-                          style: theme.textTheme.labelMedium?.copyWith(
+                          style: TextStyle(
                             color: scheme.onSurfaceVariant,
+                            fontSize: 13,
                           )),
                     ],
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 14),
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.baseline,
                     textBaseline: TextBaseline.alphabetic,
@@ -149,17 +155,20 @@ class _MinePageState extends State<MinePage> {
                         child: Text(value,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.headlineSmall?.copyWith(
+                            style: TextStyle(
                               color: scheme.onSurface,
+                              fontSize: 30,
                               fontWeight: FontWeight.w600,
+                              height: 1.05,
                             )),
                       ),
                       if (unit.isNotEmpty)
                         Padding(
-                          padding: const EdgeInsets.only(left: 2),
+                          padding: const EdgeInsets.only(left: 3),
                           child: Text(unit,
-                              style: theme.textTheme.bodySmall?.copyWith(
+                              style: TextStyle(
                                 color: scheme.onSurfaceVariant,
+                                fontSize: 13,
                               )),
                         ),
                     ],
@@ -172,9 +181,8 @@ class _MinePageState extends State<MinePage> {
       );
     }
 
-    // 时长按「6分 / 1小时23分」拆成数字 + 单位，数字大、单位小
-    final (String durationValue, String durationUnit) = _splitDuration(_seconds);
-    final (String charValue, String charUnit) = _splitChars(_chars);
+    final (String durationValue, String durationUnit) = _split(_seconds, true);
+    final (String charValue, String charUnit) = _split(_chars, false);
 
     return Column(
       children: <Widget>[
@@ -185,7 +193,7 @@ class _MinePageState extends State<MinePage> {
             value: durationValue,
             unit: durationUnit,
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 13),
           card(
             icon: Icons.title,
             label: '阅读字数',
@@ -193,7 +201,7 @@ class _MinePageState extends State<MinePage> {
             unit: charUnit,
           ),
         ]),
-        const SizedBox(height: 12),
+        const SizedBox(height: 13),
         Row(children: <Widget>[
           card(
             icon: Icons.menu_book_outlined,
@@ -202,7 +210,7 @@ class _MinePageState extends State<MinePage> {
             unit: '本',
             onTap: widget.onOpenDocuments,
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 13),
           card(
             icon: Icons.local_fire_department_outlined,
             label: '连续阅读',
@@ -214,31 +222,21 @@ class _MinePageState extends State<MinePage> {
     );
   }
 
-  (String, String) _splitDuration(int seconds) {
-    final String full = formatReadingDuration(seconds);
+  (String, String) _split(int value, bool isTime) {
+    final String full =
+        isTime ? formatReadingDuration(value) : formatReadingChars(value);
     final RegExpMatch? m = RegExp(r'^(.*?)([^\d\.]+)$').firstMatch(full);
     if (m == null) return (full, '');
     return (m.group(1)!, m.group(2)!);
   }
 
-  (String, String) _splitChars(int chars) {
-    final String full = formatReadingChars(chars);
-    final RegExpMatch? m = RegExp(r'^(.*?)([^\d\.]+)$').firstMatch(full);
-    if (m == null) return (full, '');
-    return (m.group(1)!, m.group(2)!);
-  }
-
-  /// 阅读活动热力图
-  ///
-  /// 13 周 × 7 天。等级 0~4 用同一个色系的四档透明度 ——
-  /// 参考图是灰阶，但这里用主题色更贴合本 app（阅读器的强调色是紫）。
-  Widget _heatCard(ThemeData theme, ColorScheme scheme) {
-    const List<double> alpha = <double>[0.05, 0.28, 0.48, 0.70, 1.0];
+  // ── 热力图 ────────────────────────────────────────────────────────────
+  Widget _heatCard(ColorScheme scheme) {
     return Container(
-      padding: const EdgeInsets.fromLTRB(14, 13, 14, 12),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
       decoration: BoxDecoration(
-        color: scheme.surfaceContainerHighest.withOpacity(0.55),
-        borderRadius: BorderRadius.circular(14),
+        color: scheme.surfaceContainer,
+        borderRadius: BorderRadius.circular(16),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -246,51 +244,46 @@ class _MinePageState extends State<MinePage> {
           Row(
             children: <Widget>[
               Text('阅读活动',
-                  style: theme.textTheme.labelLarge?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                  )),
+                  style: TextStyle(
+                      color: scheme.onSurfaceVariant, fontSize: 14)),
               const Spacer(),
-              if (!_loading)
-                TextButton.icon(
-                  onPressed: _openDetails,
-                  icon: const Icon(Icons.bar_chart, size: 15),
-                  label: const Text('查看详情'),
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    textStyle: theme.textTheme.labelSmall,
-                  ),
+              TextButton.icon(
+                onPressed: _openDetails,
+                icon: const Icon(Icons.bar_chart, size: 15),
+                label: const Text('查看详情'),
+                style: TextButton.styleFrom(
+                  foregroundColor: scheme.primary,
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  textStyle: const TextStyle(fontSize: 12.5),
                 ),
+              ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           if (_heat.isEmpty)
-            const SizedBox(height: 60)
+            const SizedBox(height: 70)
           else
             LayoutBuilder(
               builder: (BuildContext ctx, BoxConstraints c) {
                 final int weeks = _heat.length;
-                // 方块尽量大，但整体要放得下：宽度减去间隙
                 final double size =
-                    ((c.maxWidth - (weeks - 1) * 3) / weeks).clamp(6.0, 18.0);
+                    ((c.maxWidth - (weeks - 1) * 3.5) / weeks).clamp(6.0, 20.0);
                 return Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     for (int w = 0; w < weeks; w++)
                       Padding(
-                        padding: EdgeInsets.only(right: w == weeks - 1 ? 0 : 3),
+                        padding:
+                            EdgeInsets.only(right: w == weeks - 1 ? 0 : 3.5),
                         child: Column(
                           children: <Widget>[
                             for (int d = 0; d < 7; d++)
                               Padding(
-                                padding: EdgeInsets.only(bottom: d == 6 ? 0 : 3),
-                                child: _cell(
-                                  size,
-                                  _heat[w][d],
-                                  scheme,
-                                  alpha,
-                                ),
+                                padding:
+                                    EdgeInsets.only(bottom: d == 6 ? 0 : 3.5),
+                                child: _cell(scheme, size, _heat[w][d]),
                               ),
                           ],
                         ),
@@ -299,23 +292,23 @@ class _MinePageState extends State<MinePage> {
                 );
               },
             ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: <Widget>[
               Text('少',
-                  style: theme.textTheme.labelSmall
-                      ?.copyWith(color: scheme.onSurfaceVariant)),
-              const SizedBox(width: 5),
+                  style:
+                      TextStyle(color: scheme.onSurfaceVariant, fontSize: 11.5)),
+              const SizedBox(width: 6),
               for (int i = 0; i < 5; i++)
                 Padding(
-                  padding: const EdgeInsets.only(right: 3),
-                  child: _cell(9, i, scheme, alpha),
+                  padding: const EdgeInsets.only(right: 3.5),
+                  child: _cell(scheme, 10, i),
                 ),
               const SizedBox(width: 2),
               Text('多',
-                  style: theme.textTheme.labelSmall
-                      ?.copyWith(color: scheme.onSurfaceVariant)),
+                  style:
+                      TextStyle(color: scheme.onSurfaceVariant, fontSize: 11.5)),
             ],
           ),
         ],
@@ -323,27 +316,28 @@ class _MinePageState extends State<MinePage> {
     );
   }
 
-  Widget _cell(
-    double size,
-    int level,
-    ColorScheme scheme,
-    List<double> alpha,
-  ) {
-    // -1 = 未来日期，画成完全透明（不占视觉）
-    if (level < 0) {
-      return SizedBox(width: size, height: size);
-    }
+  /// 热力图格子
+  ///
+  /// 用主题色阶（0 → primary 全实），和 app 的强调色一致 ——
+  /// 参考图用的是中性灰阶，那是因为参考 app 的主题色本来偏灰。
+  Widget _cell(ColorScheme scheme, double size, int level) {
+    if (level < 0) return SizedBox(width: size, height: size);
+    const List<double> alpha = <double>[0.0, 0.22, 0.42, 0.66, 1.0];
+    final Color color = level == 0
+        ? scheme.onSurface.withOpacity(scheme.brightness == Brightness.dark ? 0.12 : 0.06)
+        : scheme.primary.withOpacity(alpha[level.clamp(0, 4)]);
     return Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
-        color: scheme.primary.withOpacity(alpha[level.clamp(0, 4)]),
+        color: color,
         borderRadius: BorderRadius.circular(2.5),
       ),
     );
   }
 
   Future<void> _openDetails() async {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     final List<({DateTime day, int seconds, int chars})> days =
         ReadingStats.instance.recentDays(count: 14);
     if (!mounted) return;
@@ -351,7 +345,7 @@ class _MinePageState extends State<MinePage> {
       context: context,
       showDragHandle: true,
       builder: (BuildContext ctx) {
-        final ThemeData t = Theme.of(ctx);
+        final ColorScheme s = Theme.of(ctx).colorScheme;
         final int maxSec = days
             .map((({DateTime day, int seconds, int chars}) d) => d.seconds)
             .fold(0, (int a, int b) => a > b ? a : b);
@@ -362,10 +356,15 @@ class _MinePageState extends State<MinePage> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text('最近 14 天', style: t.textTheme.titleMedium),
-                const SizedBox(height: 16),
+                Text('最近 14 天',
+                    style: TextStyle(
+                      color: s.onSurface,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    )),
+                const SizedBox(height: 18),
                 SizedBox(
-                  height: 120,
+                  height: 128,
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: <Widget>[
@@ -381,28 +380,26 @@ class _MinePageState extends State<MinePage> {
                                   d.seconds >= 60
                                       ? '${d.seconds ~/ 60}m'
                                       : '${d.seconds}s',
-                                  style: t.textTheme.labelSmall?.copyWith(
-                                    fontSize: 9,
-                                    color: t.colorScheme.onSurfaceVariant,
-                                  ),
+                                  style: TextStyle(
+                                      color: s.onSurfaceVariant, fontSize: 9),
                                 ),
-                                const SizedBox(height: 2),
+                                const SizedBox(height: 3),
                                 Container(
                                   height: maxSec <= 0
                                       ? 2
-                                      : (d.seconds / maxSec * 88).clamp(2.0, 88.0),
+                                      : (d.seconds / maxSec * 88)
+                                          .clamp(2.0, 88.0),
                                   decoration: BoxDecoration(
-                                    color: t.colorScheme.primary
-                                        .withOpacity(d.seconds > 0 ? 0.85 : 0.15),
+                                    color: d.seconds > 0
+                                        ? s.primary.withOpacity(0.75)
+                                        : s.onSurface.withOpacity(0.08),
                                     borderRadius: BorderRadius.circular(3),
                                   ),
                                 ),
-                                const SizedBox(height: 4),
+                                const SizedBox(height: 5),
                                 Text('${d.day.day}',
-                                    style: t.textTheme.labelSmall?.copyWith(
-                                      fontSize: 9,
-                                      color: t.colorScheme.onSurfaceVariant,
-                                    )),
+                                    style: TextStyle(
+                                        color: s.onSurfaceVariant, fontSize: 9)),
                               ],
                             ),
                           ),
@@ -415,7 +412,8 @@ class _MinePageState extends State<MinePage> {
                   '总计 ${formatReadingDuration(ReadingStats.instance.totalSeconds)}'
                   ' · ${formatReadingChars(ReadingStats.instance.totalChars)}'
                   ' · 连续 ${ReadingStats.instance.streakDays()} 天',
-                  style: t.textTheme.bodySmall,
+                  style:
+                      TextStyle(color: s.onSurfaceVariant, fontSize: 12),
                 ),
               ],
             ),
@@ -423,24 +421,24 @@ class _MinePageState extends State<MinePage> {
         );
       },
     );
+    // 避免未使用的 scheme 警告（这里只用来在页面上下文取色，实际弹层另取）
+    assert(scheme.brightness == scheme.brightness);
   }
 
-  Widget _group(ThemeData theme, String title, List<Widget> children) {
-    final ColorScheme scheme = theme.colorScheme;
+  // ── 分组 ──────────────────────────────────────────────────────────────
+  Widget _group(ColorScheme scheme, String title, List<Widget> children) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         Padding(
-          padding: const EdgeInsets.fromLTRB(4, 20, 4, 8),
+          padding: const EdgeInsets.fromLTRB(4, 22, 4, 9),
           child: Text(title,
-              style: theme.textTheme.labelLarge?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              )),
+              style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13)),
         ),
         Container(
           decoration: BoxDecoration(
-            color: scheme.surfaceContainerHighest.withOpacity(0.55),
-            borderRadius: BorderRadius.circular(14),
+            color: scheme.surfaceContainer,
+            borderRadius: BorderRadius.circular(16),
           ),
           child: Column(
             children: <Widget>[
@@ -450,8 +448,8 @@ class _MinePageState extends State<MinePage> {
                   Divider(
                     height: 1,
                     thickness: 1,
-                    indent: 52,
-                    color: scheme.outlineVariant.withOpacity(0.5),
+                    indent: 54,
+                    color: scheme.outlineVariant.withOpacity(0.6),
                   ),
               ],
             ],
@@ -462,7 +460,6 @@ class _MinePageState extends State<MinePage> {
   }
 
   Widget _entry(
-    ThemeData theme,
     ColorScheme scheme,
     IconData icon,
     String label,
@@ -474,19 +471,16 @@ class _MinePageState extends State<MinePage> {
         onOpenUrl: widget.onOpenUrl,
       )),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
         child: Row(
           children: <Widget>[
-            Icon(icon, size: 20, color: scheme.onSurfaceVariant),
-            const SizedBox(width: 14),
+            Icon(icon, size: 21, color: scheme.onSurfaceVariant),
+            const SizedBox(width: 16),
             Expanded(
               child: Text(label,
-                  style: theme.textTheme.bodyLarge?.copyWith(
-                    color: scheme.onSurface,
-                  )),
+                  style: TextStyle(color: scheme.onSurface, fontSize: 16)),
             ),
-            Icon(Icons.chevron_right,
-                size: 20, color: scheme.onSurfaceVariant),
+            Icon(Icons.chevron_right, size: 20, color: scheme.onSurfaceVariant),
           ],
         ),
       ),
