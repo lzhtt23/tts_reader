@@ -35,14 +35,30 @@ class SettingsPage extends StatefulWidget {
     super.key,
     this.onOpenUrl,
     this.initialGroupId,
+    this.onlyGroupId,
   });
 
-  /// 只展开这一组、其余收起（v1.29.0）
-  ///
-  /// 「我的」页的每个入口都指向一个具体分组（字体 → reading，同步 → network…）。
-  /// 带着 id 进来时把别的组收起，等于"直达"——否则还是要在一屏二十张卡里找。
-  /// 传 null 时行为不变（全部展开，对老用户零变化）。
+  /// 只展开这一组、其余收起（v1.29.0，已被 [onlyGroupId] 取代，保留兼容）
   final String? initialGroupId;
+
+  /// **只显示这一组**（v1.29.3）
+  ///
+  /// 「我的」页的每个入口都指向一个具体分组。原来只把别的组收起，用户点进去
+  /// 还是看见「外观 / 阅读与排版 / 朗读与语音 / 后台与省电 / 网络与来源」
+  /// 一排收起的分组标题，观感就是"没变"（用户实拍反馈）。
+  ///
+  /// 现在改成真正的一层子页：只渲染该组的卡片，并自带 AppBar（可返回）。
+  final String? onlyGroupId;
+
+  /// 分组 id → 中文标题（只显示模式下用作 AppBar 标题）
+  static const Map<String, String> groupTitles = <String, String>{
+    'appearance': '外观',
+    'reading': '阅读与排版',
+    'speech': '朗读与语音',
+    'background': '后台与省电',
+    'network': '网络与来源',
+    'data': '数据与诊断',
+  };
 
   /// 「项目主页」这类外链的打开方式（由 [HomePage] 注入：切到浏览器 Tab 再打开）
   ///
@@ -64,12 +80,15 @@ class SettingsPage extends StatefulWidget {
 
   /// 外观设置里的关键控件（用例据此定位）
   static const Key dynamicColorKey = ValueKey<String>('settings-dynamic-color');
-  static const Key pickBackgroundKey = ValueKey<String>('settings-pick-background');
-  static const Key clearBackgroundKey = ValueKey<String>('settings-clear-background');
+  static const Key pickBackgroundKey =
+      ValueKey<String>('settings-pick-background');
+  static const Key clearBackgroundKey =
+      ValueKey<String>('settings-clear-background');
   static const Key imageOpacityKey = ValueKey<String>('settings-image-opacity');
 
   /// 「允许其它媒体打断朗读」开关
-  static const Key mediaInterruptKey = ValueKey<String>('settings-media-interrupt');
+  static const Key mediaInterruptKey =
+      ValueKey<String>('settings-media-interrupt');
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -158,14 +177,18 @@ class _SettingsPageState extends State<SettingsPage> {
     final String? focus = widget.initialGroupId;
     if (focus != null) {
       const List<String> all = <String>[
-        'appearance', 'reading', 'speech', 'background', 'network', 'data',
+        'appearance',
+        'reading',
+        'speech',
+        'background',
+        'network',
+        'data',
       ];
       // 延到首帧之后：此刻 StorageService 的折叠集合还没被读进 listenable
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         if (!mounted) return;
         for (final String g in all) {
-          await StorageService.instance
-              .setSettingGroupCollapsed(g, g != focus);
+          await StorageService.instance.setSettingGroupCollapsed(g, g != focus);
         }
       });
     }
@@ -200,11 +223,109 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  /// 各分组的定义（id / 标题 / 图标 / 卡片）
+  ///
+  /// 抽出来是为了两种渲染方式共用一份数据：
+  /// - 完整设置页（底部导航进来）：全部组、可折叠
+  /// - 「我的」页的子页（`onlyGroupId`）：只渲染其中一组
+  ///
+  /// 以前这段直接写在 build 里，加"只显示一组"就得把整段复制一遍 —— 必然会漂移。
+  List<
+      (
+        String id,
+        String title,
+        IconData icon,
+        List<Widget Function()> builders
+      )> _groupSpecs(
+          TtsManager tts, double rate, double pitch) =>
+      <(String, String, IconData, List<Widget Function()>)>[
+        (
+          'appearance',
+          SettingsPage.groupTitles['appearance']!,
+          Icons.palette_outlined,
+          <Widget Function()>[_themeCard, _appIconCard],
+        ),
+        (
+          'reading',
+          SettingsPage.groupTitles['reading']!,
+          Icons.menu_book_outlined,
+          <Widget Function()>[_readerStyleCard, _readingInteractionCard],
+        ),
+        (
+          'speech',
+          SettingsPage.groupTitles['speech']!,
+          Icons.record_voice_over_outlined,
+          <Widget Function()>[
+            _mediaInterruptCard,
+            () => _engineCard(tts),
+            () => _voiceCard(tts),
+            () => _audioCard(tts, rate, pitch),
+            _textProcessCard,
+          ],
+        ),
+        (
+          'background',
+          SettingsPage.groupTitles['background']!,
+          Icons.battery_saver_outlined,
+          <Widget Function()>[_autoSleepCard, _c2sCard, _keepAliveCard],
+        ),
+        (
+          'network',
+          SettingsPage.groupTitles['network']!,
+          Icons.lan_outlined,
+          <Widget Function()>[
+            _downloadCard,
+            _bookSourcesCard,
+            _legadoSourcesCard,
+            _browseCard,
+          ],
+        ),
+        (
+          'data',
+          SettingsPage.groupTitles['data']!,
+          Icons.storage_outlined,
+          <Widget Function()>[
+            _backupCard,
+            _speechDiagCard,
+            () => _tipsCard(tts),
+            _diagnosticsCard,
+          ],
+        ),
+      ];
+
   @override
   Widget build(BuildContext context) {
     final tts = context.watch<TtsManager>();
     final rate = _rate ?? tts.rate;
     final pitch = _pitch ?? tts.pitch;
+    final specs = _groupSpecs(tts, rate, pitch);
+
+    // ── 只显示一组：「我的」页点进来的子页 ──
+    //
+    // 自带 Scaffold + AppBar：它是以 Navigator 推上来的独立页，
+    // 不再有 HomePage 的顶栏。
+    final String? only = widget.onlyGroupId;
+    if (only != null) {
+      final spec = specs.firstWhere(
+        (s) => s.$1 == only,
+        orElse: () => specs.first,
+      );
+      return Scaffold(
+        appBar: AppBar(title: Text(spec.$2)),
+        body: ContentWidth(
+          maxWidth: 760,
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 96),
+            children: <Widget>[
+              for (final Widget Function() build in spec.$4) build(),
+              // 项目主页只挂在「数据与诊断」子页底部（它就是"关于"的味道）
+              if (only == 'data') _projectEntry(),
+            ],
+          ),
+        ),
+      );
+    }
+
     // 平板横屏下设置项限宽居中，避免标题与开关被拉得很远
     return ContentWidth(
       maxWidth: 760,
@@ -217,40 +338,9 @@ class _SettingsPageState extends State<SettingsPage> {
           // 「常改的」一屏内能看完，「很少动的」收起来不占地方。
           //
           // 默认**全部展开**（对老用户零变化），收起的组会记住 ——
-          // 用户自己折一次，以后就一直是折的。这样既解决「翻很久」，
-          // 又不会让既有的界面用例（默认要找得到各个卡）失效。
-          _settingsGroup('appearance', '外观', Icons.palette_outlined, <Widget Function()>[
-            _themeCard,
-            _appIconCard,
-          ]),
-          _settingsGroup('reading', '阅读与排版', Icons.menu_book_outlined, <Widget Function()>[
-            _readerStyleCard,
-            _readingInteractionCard,
-          ]),
-          _settingsGroup('speech', '朗读与语音', Icons.record_voice_over_outlined, <Widget Function()>[
-            _mediaInterruptCard,
-            () => _engineCard(tts),
-            () => _voiceCard(tts),
-            () => _audioCard(tts, rate, pitch),
-            _textProcessCard,
-          ]),
-          _settingsGroup('background', '后台与省电', Icons.battery_saver_outlined, <Widget Function()>[
-            _autoSleepCard,
-            _c2sCard,
-            _keepAliveCard,
-          ]),
-          _settingsGroup('network', '网络与来源', Icons.lan_outlined, <Widget Function()>[
-            _downloadCard,
-            _bookSourcesCard,
-            _legadoSourcesCard,
-            _browseCard,
-          ]),
-          _settingsGroup('data', '数据与诊断', Icons.storage_outlined, <Widget Function()>[
-            _backupCard,
-            _speechDiagCard,
-            () => _tipsCard(tts),
-            _diagnosticsCard,
-          ]),
+          // 用户自己折一次，以后就一直是折的。
+          for (final spec in specs)
+            _settingsGroup(spec.$1, spec.$2, spec.$3, spec.$4),
           // ★项目主页放在**最底部、居中**（用户要求：诊断日志提示的下方）
           _projectEntry(),
         ],
@@ -325,12 +415,12 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _groupTitle(String text) => Text(
-    text,
-    style: Theme.of(context).textTheme.titleSmall?.copyWith(
-      color: Theme.of(context).colorScheme.primary,
-      fontWeight: FontWeight.w600,
-    ),
-  );
+        text,
+        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+              color: Theme.of(context).colorScheme.primary,
+              fontWeight: FontWeight.w600,
+            ),
+      );
 
   // ---------------- 外观 ----------------
 
@@ -352,9 +442,11 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
             const SizedBox(height: 12),
             FutureBuilder<AppIconStyle>(
-              future: _iconStyleFuture ??= AppIcon.current().then((s) => _iconStyle = s),
+              future: _iconStyleFuture ??=
+                  AppIcon.current().then((s) => _iconStyle = s),
               builder: (context, snapshot) {
-                final current = _iconStyle ?? snapshot.data ?? AppIconStyle.sickle;
+                final current =
+                    _iconStyle ?? snapshot.data ?? AppIconStyle.sickle;
                 return Row(
                   children: <Widget>[
                     for (final style in AppIconStyle.values)
@@ -423,9 +515,8 @@ class _SettingsPageState extends State<SettingsPage> {
     });
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(ok
-            ? '已切换到「${style.label}」；桌面图标可能要等一会儿才刷新'
-            : '切换失败：这个系统不支持运行时换图标'),
+        content: Text(
+            ok ? '已切换到「${style.label}」；桌面图标可能要等一会儿才刷新' : '切换失败：这个系统不支持运行时换图标'),
       ),
     );
   }
@@ -446,12 +537,16 @@ class _SettingsPageState extends State<SettingsPage> {
               builder: (context, mode, _) => SegmentedButton<ThemeMode>(
                 showSelectedIcon: false,
                 segments: const <ButtonSegment<ThemeMode>>[
-                  ButtonSegment<ThemeMode>(value: ThemeMode.system, label: Text('系统')),
-                  ButtonSegment<ThemeMode>(value: ThemeMode.light, label: Text('亮色')),
-                  ButtonSegment<ThemeMode>(value: ThemeMode.dark, label: Text('暗色')),
+                  ButtonSegment<ThemeMode>(
+                      value: ThemeMode.system, label: Text('系统')),
+                  ButtonSegment<ThemeMode>(
+                      value: ThemeMode.light, label: Text('亮色')),
+                  ButtonSegment<ThemeMode>(
+                      value: ThemeMode.dark, label: Text('暗色')),
                 ],
                 selected: <ThemeMode>{mode},
-                onSelectionChanged: (selection) => storage.setThemeMode(selection.first),
+                onSelectionChanged: (selection) =>
+                    storage.setThemeMode(selection.first),
               ),
             ),
             const Divider(height: 24),
@@ -497,7 +592,9 @@ class _SettingsPageState extends State<SettingsPage> {
                         errorBuilder: (context, error, stack) => Container(
                           height: 96,
                           alignment: Alignment.center,
-                          color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                          color: Theme.of(context)
+                              .colorScheme
+                              .surfaceContainerHighest,
                           child: const Text('图片已失效，请重新选择'),
                         ),
                       ),
@@ -507,7 +604,8 @@ class _SettingsPageState extends State<SettingsPage> {
                       children: <Widget>[
                         const Icon(Icons.opacity, size: 18),
                         const SizedBox(width: 4),
-                        Text('背景透明度 ${(storage.backgroundImageOpacity * 100).round()}%'),
+                        Text(
+                            '背景透明度 ${(storage.backgroundImageOpacity * 100).round()}%'),
                       ],
                     ),
                     Slider(
@@ -535,7 +633,8 @@ class _SettingsPageState extends State<SettingsPage> {
                         key: SettingsPage.pickBackgroundKey,
                         onPressed: _pickBackgroundImage,
                         icon: const Icon(Icons.image_outlined),
-                        label: Text(storage.hasBackgroundImage ? '更换图片' : '选择图片'),
+                        label:
+                            Text(storage.hasBackgroundImage ? '更换图片' : '选择图片'),
                       ),
                       if (storage.hasBackgroundImage)
                         OutlinedButton.icon(
@@ -699,7 +798,8 @@ class _SettingsPageState extends State<SettingsPage> {
                           '如果耳机键时灵时不灵（尤其被别的音乐打断后失效），'
                           '再打开它——注意开启后会有爆音。',
                 ),
-                onChanged: (bool v) => unawaited(storage.setMediaButtonCompat(v)),
+                onChanged: (bool v) =>
+                    unawaited(storage.setMediaButtonCompat(v)),
               );
             },
           ),
@@ -733,14 +833,17 @@ class _SettingsPageState extends State<SettingsPage> {
                   : '当前：${tts.localEngineLabel} · 共 ${tts.localEngines.length} 个可选',
             ),
             trailing: const Icon(Icons.chevron_right),
-            onTap: tts.localEngines.isEmpty ? null : () => _pickLocalEngine(tts),
+            onTap:
+                tts.localEngines.isEmpty ? null : () => _pickLocalEngine(tts),
           ),
           const Divider(height: 1),
           ListTile(
             leading: const Icon(Icons.cloud_outlined),
             title: const Text('云端 TTS 配置'),
             subtitle: Text(
-              tts.cloudConfigured ? '已配置：${tts.cloudBaseUrl}' : '未配置（兼容 OpenAI 语音接口）',
+              tts.cloudConfigured
+                  ? '已配置：${tts.cloudBaseUrl}'
+                  : '未配置（兼容 OpenAI 语音接口）',
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
             ),
@@ -751,6 +854,7 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
     );
   }
+
   /// 选择本地 TTS 引擎（设备上装了多个语音引擎时）
   Future<void> _pickLocalEngine(TtsManager tts) async {
     final selected = await showDialog<String>(
@@ -761,7 +865,8 @@ class _SettingsPageState extends State<SettingsPage> {
           for (final engine in tts.localEngines)
             RadioListTile<String>(
               value: engine.package,
-              groupValue: engine.isCurrent ? engine.package : tts.localEnginePackage,
+              groupValue:
+                  engine.isCurrent ? engine.package : tts.localEnginePackage,
               title: Text(engine.label),
               subtitle: Text(
                 engine.isDefault ? '${engine.package} · 系统默认' : engine.package,
@@ -814,13 +919,17 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _configureCloud(TtsManager tts) async {
     final result = await showDialog<(String, String)>(
       context: context,
-      builder: (_) => _CloudConfigDialog(baseUrl: tts.cloudBaseUrl, apiKey: tts.cloudApiKey),
+      builder: (_) => _CloudConfigDialog(
+          baseUrl: tts.cloudBaseUrl, apiKey: tts.cloudApiKey),
     );
     if (result == null) return;
     await tts.configureCloud(result.$1, result.$2);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(result.$1.isEmpty || result.$2.isEmpty ? '已清除云端配置' : '云端 TTS 配置已保存')),
+      SnackBar(
+          content: Text(result.$1.isEmpty || result.$2.isEmpty
+              ? '已清除云端配置'
+              : '云端 TTS 配置已保存')),
     );
   }
 
@@ -878,7 +987,8 @@ class _SettingsPageState extends State<SettingsPage> {
                   return RadioListTile<String>(
                     value: voice.id,
                     groupValue: tts.voiceId,
-                    title: Text(voice.name, maxLines: 2, overflow: TextOverflow.ellipsis),
+                    title: Text(voice.name,
+                        maxLines: 2, overflow: TextOverflow.ellipsis),
                     subtitle: voice.locale.isEmpty ? null : Text(voice.locale),
                     onChanged: (value) => Navigator.pop(dialogContext, value),
                   );
@@ -888,7 +998,9 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ),
         actions: <Widget>[
-          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('关闭')),
+          TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('关闭')),
         ],
       ),
     );
@@ -927,7 +1039,9 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 SizedBox(
                   width: 48,
-                  child: Text('${(rate * 100).round()}%', textAlign: TextAlign.end, style: theme.textTheme.labelMedium),
+                  child: Text('${(rate * 100).round()}%',
+                      textAlign: TextAlign.end,
+                      style: theme.textTheme.labelMedium),
                 ),
               ],
             ),
@@ -950,7 +1064,9 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 SizedBox(
                   width: 48,
-                  child: Text(pitch.toStringAsFixed(2), textAlign: TextAlign.end, style: theme.textTheme.labelMedium),
+                  child: Text(pitch.toStringAsFixed(2),
+                      textAlign: TextAlign.end,
+                      style: theme.textTheme.labelMedium),
                 ),
               ],
             ),
@@ -994,7 +1110,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 max: ReaderStyle.maxFontSize,
                 divisions: 18,
                 display: '${style.fontSize.round()}',
-                onChanged: (value) => storage.setReaderStyle(style.copyWith(fontSize: value)),
+                onChanged: (value) =>
+                    storage.setReaderStyle(style.copyWith(fontSize: value)),
               ),
               _styleSlider(
                 label: '行距',
@@ -1003,7 +1120,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 max: ReaderStyle.maxLineHeight,
                 divisions: 12,
                 display: style.lineHeight.toStringAsFixed(1),
-                onChanged: (value) => storage.setReaderStyle(style.copyWith(lineHeight: value)),
+                onChanged: (value) =>
+                    storage.setReaderStyle(style.copyWith(lineHeight: value)),
               ),
               _styleSlider(
                 label: '字距',
@@ -1012,8 +1130,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 max: ReaderStyle.maxLetterSpacing,
                 divisions: 12,
                 display: style.letterSpacing.toStringAsFixed(1),
-                onChanged: (value) =>
-                    storage.setReaderStyle(style.copyWith(letterSpacing: value)),
+                onChanged: (value) => storage
+                    .setReaderStyle(style.copyWith(letterSpacing: value)),
               ),
               _styleSlider(
                 label: '页边距',
@@ -1022,7 +1140,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 max: ReaderStyle.maxPageMargin,
                 divisions: 16,
                 display: '${style.pageMargin.round()}',
-                onChanged: (value) => storage.setReaderStyle(style.copyWith(pageMargin: value)),
+                onChanged: (value) =>
+                    storage.setReaderStyle(style.copyWith(pageMargin: value)),
               ),
               _styleSlider(
                 label: '段间距',
@@ -1031,8 +1150,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 max: ReaderStyle.maxParagraphSpacing,
                 divisions: 12,
                 display: '${style.paragraphSpacing.round()}',
-                onChanged: (value) =>
-                    storage.setReaderStyle(style.copyWith(paragraphSpacing: value)),
+                onChanged: (value) => storage
+                    .setReaderStyle(style.copyWith(paragraphSpacing: value)),
               ),
               const SizedBox(height: 4),
               Text('字体', style: Theme.of(context).textTheme.labelMedium),
@@ -1044,8 +1163,8 @@ class _SettingsPageState extends State<SettingsPage> {
                     ChoiceChip(
                       label: Text(choice.$2),
                       selected: style.fontFamily == choice.$1,
-                      onSelected: (_) =>
-                          storage.setReaderStyle(style.copyWith(fontFamily: choice.$1)),
+                      onSelected: (_) => storage.setReaderStyle(
+                          style.copyWith(fontFamily: choice.$1)),
                     ),
                 ],
               ),
@@ -1097,7 +1216,8 @@ class _SettingsPageState extends State<SettingsPage> {
             const TextSpan(text: '正在朗读的这一句会高亮。'),
             TextSpan(
               text: '这一句就是高亮的样子。',
-              style: TextStyle(backgroundColor: highlight.$1, color: highlight.$2),
+              style:
+                  TextStyle(backgroundColor: highlight.$1, color: highlight.$2),
             ),
           ],
         ),
@@ -1118,7 +1238,8 @@ class _SettingsPageState extends State<SettingsPage> {
     final theme = Theme.of(context);
     return Row(
       children: <Widget>[
-        SizedBox(width: 52, child: Text(label, style: theme.textTheme.labelMedium)),
+        SizedBox(
+            width: 52, child: Text(label, style: theme.textTheme.labelMedium)),
         Expanded(
           child: Slider(
             value: value.clamp(min, max),
@@ -1229,7 +1350,8 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
     );
     if (selected == null) return;
-    await auto.configure(idle: idle ? selected : null, stop: idle ? null : selected);
+    await auto.configure(
+        idle: idle ? selected : null, stop: idle ? null : selected);
     if (!mounted) return;
     setState(() {});
     ScaffoldMessenger.of(
@@ -1257,8 +1379,10 @@ class _SettingsPageState extends State<SettingsPage> {
               !c2s.supported
                   ? '当前平台不支持（仅 Android）'
                   : (config.enabled
-                        ? (config.running ? '悬浮球正在运行，点一下即可朗读剪贴板' : '已开启，等待系统允许显示悬浮窗')
-                        : '在其他应用里复制文字后，点悬浮球直接朗读'),
+                      ? (config.running
+                          ? '悬浮球正在运行，点一下即可朗读剪贴板'
+                          : '已开启，等待系统允许显示悬浮窗')
+                      : '在其他应用里复制文字后，点悬浮球直接朗读'),
             ),
             onChanged: !c2s.supported ? null : (value) => _toggleC2s(value),
           ),
@@ -1301,9 +1425,9 @@ class _SettingsPageState extends State<SettingsPage> {
                 Expanded(
                   child: Slider(
                     value: config.sizeDp.toDouble().clamp(
-                      config.minSizeDp.toDouble(),
-                      config.maxSizeDp.toDouble(),
-                    ),
+                          config.minSizeDp.toDouble(),
+                          config.maxSizeDp.toDouble(),
+                        ),
                     min: config.minSizeDp.toDouble(),
                     max: config.maxSizeDp.toDouble(),
                     divisions: config.maxSizeDp - config.minSizeDp,
@@ -1311,8 +1435,8 @@ class _SettingsPageState extends State<SettingsPage> {
                     onChanged: !c2s.supported
                         ? null
                         : (value) => c2s.apply(sizeDp: value.round()).then((_) {
-                            if (mounted) setState(() {});
-                          }),
+                              if (mounted) setState(() {});
+                            }),
                   ),
                 ),
                 SizedBox(
@@ -1414,7 +1538,8 @@ class _SettingsPageState extends State<SettingsPage> {
                       ? '当前：扇形 —— 主键不动，其余按键依次弹出'
                       : '当前：横胶囊（默认）—— 一行图标，MD3 风格',
                 ),
-                onChanged: (bool v) => unawaited(storage.setPdfRadialControl(v)),
+                onChanged: (bool v) =>
+                    unawaited(storage.setPdfRadialControl(v)),
               );
             },
           ),
@@ -1584,12 +1709,14 @@ class _SettingsPageState extends State<SettingsPage> {
                   style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
                 ),
                 const SizedBox(height: 8),
-                Text(summary, style: Theme.of(dialogContext).textTheme.bodySmall),
+                Text(summary,
+                    style: Theme.of(dialogContext).textTheme.bodySmall),
                 if (rows.isNotEmpty) const SizedBox(height: 8),
                 for (final String row in rows)
                   Text(
                     row,
-                    style: const TextStyle(fontSize: 11, fontFamily: 'monospace'),
+                    style:
+                        const TextStyle(fontSize: 11, fontFamily: 'monospace'),
                   ),
                 const SizedBox(height: 12),
                 Text(
@@ -1616,7 +1743,8 @@ class _SettingsPageState extends State<SettingsPage> {
             onPressed: () async {
               await Clipboard.setData(ClipboardData(text: path));
               if (dialogContext.mounted) Navigator.pop(dialogContext);
-              messenger.showSnackBar(const SnackBar(content: Text('诊断目录路径已复制')));
+              messenger
+                  .showSnackBar(const SnackBar(content: Text('诊断目录路径已复制')));
             },
             child: const Text('复制路径'),
           ),
@@ -1644,9 +1772,8 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   /// 人类可读体积（诊断目录清单用）。
-  static String _sizeText(int bytes) => bytes < 1024
-      ? '$bytes B'
-      : '${(bytes / 1024).toStringAsFixed(1)} KB';
+  static String _sizeText(int bytes) =>
+      bytes < 1024 ? '$bytes B' : '${(bytes / 1024).toStringAsFixed(1)} KB';
 
   /// B-P1：开关确认弹窗。
   ///
@@ -1857,8 +1984,7 @@ class _SettingsPageState extends State<SettingsPage> {
     setState(() => _backupBusy = true);
     _showBackupProgress('正在恢复书库…');
     try {
-      final LibraryRestoreResult r =
-          await LibraryBackup.importFromZip(path);
+      final LibraryRestoreResult r = await LibraryBackup.importFromZip(path);
       if (!mounted) return;
       _closeBackupProgress();
       // 文档库页面每次进入都重新 loadDocuments（无内存缓存），无需额外刷新
@@ -1940,7 +2066,8 @@ class _SettingsPageState extends State<SettingsPage> {
                   // 原来那个 tooltip 写"恢复默认（/storage/emulated/0/Download）"，
                   // 与文件实际去哪儿不符（文件会被挪进子文件夹）。
                   tooltip: SettingsPage.downloadResetTooltip(inbox),
-                  onPressed: custom ? () => unawaited(_resetDownloadPath()) : null,
+                  onPressed:
+                      custom ? () => unawaited(_resetDownloadPath()) : null,
                 ),
                 IconButton(
                   key: const ValueKey<String>('download-path-pick'),
@@ -1982,9 +2109,9 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-
   /// 🔄 恢复默认：清掉自定义路径，退回系统「下载」目录
-  Future<void> _resetDownloadPath() async {    await StorageService.instance.resetDownloadPath();
+  Future<void> _resetDownloadPath() async {
+    await StorageService.instance.resetDownloadPath();
     if (!mounted) return;
     setState(() => _downloadPath = null);
     await _loadDownloadPath();
@@ -2078,7 +2205,8 @@ class _SettingsPageState extends State<SettingsPage> {
     // 现在：`content://` 这类 URI 仍然拒（下载器只吃真实路径）；普通路径交给
     // [StorageService.isUsableCustomDir]（基准内直接过 / 外部路径真写探针实测）。
     final bool isFsPath = StorageService.isFilesystemPath(picked);
-    final bool usable = isFsPath && await StorageService.isUsableCustomDir(picked);
+    final bool usable =
+        isFsPath && await StorageService.isUsableCustomDir(picked);
     if (!usable) {
       if (!mounted) return;
       // ⚠️ 不静默接受：写不进去的目录必须当场说清楚（否则用户只会在下载时看到"失败"）
@@ -2128,8 +2256,6 @@ class _SettingsPageState extends State<SettingsPage> {
       const SnackBar(content: Text('下载保存位置已更新')),
     );
   }
-
-
 
   // ---------------- 书源 ----------------
 
@@ -2253,7 +2379,8 @@ class _SettingsPageState extends State<SettingsPage> {
           ListTile(
             leading: const Icon(Icons.home_work_outlined),
             title: const Text('默认首页'),
-            subtitle: Text(storage.homeUrl, maxLines: 2, overflow: TextOverflow.ellipsis),
+            subtitle: Text(storage.homeUrl,
+                maxLines: 2, overflow: TextOverflow.ellipsis),
             trailing: const Icon(Icons.chevron_right),
             onTap: _editHomeUrl,
           ),
@@ -2261,7 +2388,8 @@ class _SettingsPageState extends State<SettingsPage> {
           ListTile(
             leading: const Icon(Icons.list_alt),
             title: const Text('目录每页段数'),
-            subtitle: Text('当前每 ${storage.paragraphsPerPage} 段算一页（影响阅读页的「选择页数」）'),
+            subtitle:
+                Text('当前每 ${storage.paragraphsPerPage} 段算一页（影响阅读页的「选择页数」）'),
             trailing: const Icon(Icons.chevron_right),
             onTap: _pickParagraphsPerPage,
           ),
@@ -2308,9 +2436,12 @@ class _SettingsPageState extends State<SettingsPage> {
           ],
         ),
         actions: <Widget>[
-          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('取消')),
           TextButton(
-            onPressed: () => Navigator.pop(dialogContext, StorageService.defaultHomeUrl),
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('取消')),
+          TextButton(
+            onPressed: () =>
+                Navigator.pop(dialogContext, StorageService.defaultHomeUrl),
             child: const Text('恢复默认'),
           ),
           FilledButton(
@@ -2325,7 +2456,8 @@ class _SettingsPageState extends State<SettingsPage> {
     await storage.setHomeUrl(result);
     if (!mounted) return;
     setState(() {});
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('默认首页：${storage.homeUrl}')));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('默认首页：${storage.homeUrl}')));
   }
 
   Future<void> _pickParagraphsPerPage() async {
@@ -2425,7 +2557,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 : SingleChildScrollView(
                     child: SelectableText(
                       text,
-                      style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace'),
+                      style: theme.textTheme.bodySmall
+                          ?.copyWith(fontFamily: 'monospace'),
                     ),
                   ),
           ),
@@ -2468,7 +2601,8 @@ class _SettingsPageState extends State<SettingsPage> {
               onPressed: () async {
                 await Clipboard.setData(ClipboardData(text: text));
                 if (dialogContext.mounted) Navigator.pop(dialogContext);
-                messenger.showSnackBar(const SnackBar(content: Text('日志已复制到剪贴板')));
+                messenger
+                    .showSnackBar(const SnackBar(content: Text('日志已复制到剪贴板')));
               },
               child: const Text('复制全部'),
             ),
@@ -2482,6 +2616,7 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 }
+
 class _CloudConfigDialog extends StatefulWidget {
   const _CloudConfigDialog({required this.baseUrl, required this.apiKey});
 
@@ -2493,8 +2628,10 @@ class _CloudConfigDialog extends StatefulWidget {
 }
 
 class _CloudConfigDialogState extends State<_CloudConfigDialog> {
-  late final TextEditingController _url = TextEditingController(text: widget.baseUrl);
-  late final TextEditingController _key = TextEditingController(text: widget.apiKey);
+  late final TextEditingController _url =
+      TextEditingController(text: widget.baseUrl);
+  late final TextEditingController _key =
+      TextEditingController(text: widget.apiKey);
   bool _obscure = true;
 
   @override
@@ -2545,9 +2682,11 @@ class _CloudConfigDialogState extends State<_CloudConfigDialog> {
         ],
       ),
       actions: <Widget>[
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+        TextButton(
+            onPressed: () => Navigator.pop(context), child: const Text('取消')),
         FilledButton(
-          onPressed: () => Navigator.pop(context, (_url.text.trim(), _key.text.trim())),
+          onPressed: () =>
+              Navigator.pop(context, (_url.text.trim(), _key.text.trim())),
           child: const Text('保存'),
         ),
       ],

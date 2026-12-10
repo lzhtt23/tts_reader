@@ -244,8 +244,8 @@ class _MinePageState extends State<MinePage> {
           Row(
             children: <Widget>[
               Text('阅读活动',
-                  style: TextStyle(
-                      color: scheme.onSurfaceVariant, fontSize: 14)),
+                  style:
+                      TextStyle(color: scheme.onSurfaceVariant, fontSize: 14)),
               const Spacer(),
               TextButton.icon(
                 onPressed: _openDetails,
@@ -297,8 +297,8 @@ class _MinePageState extends State<MinePage> {
             mainAxisAlignment: MainAxisAlignment.end,
             children: <Widget>[
               Text('少',
-                  style:
-                      TextStyle(color: scheme.onSurfaceVariant, fontSize: 11.5)),
+                  style: TextStyle(
+                      color: scheme.onSurfaceVariant, fontSize: 11.5)),
               const SizedBox(width: 6),
               for (int i = 0; i < 5; i++)
                 Padding(
@@ -307,8 +307,8 @@ class _MinePageState extends State<MinePage> {
                 ),
               const SizedBox(width: 2),
               Text('多',
-                  style:
-                      TextStyle(color: scheme.onSurfaceVariant, fontSize: 11.5)),
+                  style: TextStyle(
+                      color: scheme.onSurfaceVariant, fontSize: 11.5)),
             ],
           ),
         ],
@@ -324,7 +324,8 @@ class _MinePageState extends State<MinePage> {
     if (level < 0) return SizedBox(width: size, height: size);
     const List<double> alpha = <double>[0.0, 0.22, 0.42, 0.66, 1.0];
     final Color color = level == 0
-        ? scheme.onSurface.withOpacity(scheme.brightness == Brightness.dark ? 0.12 : 0.06)
+        ? scheme.onSurface
+            .withOpacity(scheme.brightness == Brightness.dark ? 0.12 : 0.06)
         : scheme.primary.withOpacity(alpha[level.clamp(0, 4)]);
     return Container(
       width: size,
@@ -399,7 +400,8 @@ class _MinePageState extends State<MinePage> {
                                 const SizedBox(height: 5),
                                 Text('${d.day.day}',
                                     style: TextStyle(
-                                        color: s.onSurfaceVariant, fontSize: 9)),
+                                        color: s.onSurfaceVariant,
+                                        fontSize: 9)),
                               ],
                             ),
                           ),
@@ -412,8 +414,7 @@ class _MinePageState extends State<MinePage> {
                   '总计 ${formatReadingDuration(ReadingStats.instance.totalSeconds)}'
                   ' · ${formatReadingChars(ReadingStats.instance.totalChars)}'
                   ' · 连续 ${ReadingStats.instance.streakDays()} 天',
-                  style:
-                      TextStyle(color: s.onSurfaceVariant, fontSize: 12),
+                  style: TextStyle(color: s.onSurfaceVariant, fontSize: 12),
                 ),
               ],
             ),
@@ -466,8 +467,10 @@ class _MinePageState extends State<MinePage> {
     String groupId,
   ) {
     return InkWell(
+      // onlyGroupId：只显示这一组（不是把别的组收起）——
+      // 收起时点进去还看得见一排分组标题，观感就是"没变"
       onTap: () => _push(SettingsPage(
-        initialGroupId: groupId,
+        onlyGroupId: groupId,
         onOpenUrl: widget.onOpenUrl,
       )),
       child: Padding(
